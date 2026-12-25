@@ -65,6 +65,18 @@ export default function ChecksDoc() {
           </Link>
           .
         </p>
+        <p id="localhost">
+          Checks run inside the StatOSS container, so localhost and 127.0.0.1 in
+          a monitor of any type are the container itself, not the machine. A
+          service on the same machine is at <code>host.docker.internal</code>{" "}
+          when StatOSS runs with the Compose file, which maps that name to the
+          machine. The one-command <code>docker run</code> has the name only on
+          Docker Desktop; elsewhere, add{" "}
+          <code>--add-host=host.docker.internal:host-gateway</code> to it. The
+          service has to listen on more than 127.0.0.1 for this, such as
+          0.0.0.0, and since the name leads to a private address, it follows{" "}
+          <code>ALLOW_PRIVATE_TARGETS</code> as well.
+        </p>
         <p id="redirects">
           Redirects (301, 302, 303, 307 and 308) are followed, up to five hops,
           and the last answer is the one judged: a URL that redirects to a page
@@ -141,9 +153,15 @@ export default function ChecksDoc() {
           <li>
             <strong>Domain expiry</strong>: asks the registry through RDAP when
             the domain expires and fails inside your warning window (30 days
-            unless changed). Asked a few times a day. A registry that publishes
-            no date passes. The monitor shows the date the registration runs
-            until, and the API has it as <code>expiresAt</code>.
+            unless changed). Asked every six hours. Give it the name you
+            registered, example.com and not www.example.com: for a name under it
+            the registry answers that the domain is not registered. The monitor
+            shows the date the registration runs until, and the API has it as{" "}
+            <code>expiresAt</code>. Some endings give no date, because their
+            registry publishes none or because they have no RDAP server at all,
+            as .de and .eu. The check then passes and the monitor shows no date,
+            so such a domain is not watched, and its renewal rests on your
+            registrar&apos;s reminders.
           </li>
           <li>
             <strong>Heartbeat</strong>: the direction is reversed. The card

@@ -66,12 +66,17 @@ docker compose start statoss`}</code>
       <section>
         <h2 id="betterstack">Better Stack</h2>
         <p>
-          The JSON the monitors API returns (<code>{"{ data: [...] }"}</code>).
-          Status, keyword and expected-status monitors become HTTP monitors,
-          ping becomes ping, TCP, UDP, SMTP, POP and IMAP become TCP with the
-          port, DNS becomes an A lookup, and a response-time threshold comes
-          along as the slow threshold. Playwright monitors become plain HTTP
-          checks of their URL, with a note saying so.
+          The JSON the monitors API returns (<code>{"{ data: [...] }"}</code>),
+          which is at{" "}
+          <code>https://incidents.betterstack.com/api/v6/monitors</code> with an
+          Incidents API token, up to 250 monitors a page with{" "}
+          <code>?per_page=250</code>. Status, keyword and expected-status
+          monitors become HTTP monitors, ping becomes ping, TCP, UDP, SMTP, POP
+          and IMAP become TCP with the port, DNS becomes an A lookup, and a
+          response-time threshold comes along as the slow threshold. Playwright
+          monitors become plain HTTP checks of their URL, with a note saying so.
+          Heartbeats are not in that list and are not imported: make them again
+          here and point each job at its new URL.
         </p>
       </section>
 

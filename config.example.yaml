@@ -219,7 +219,7 @@ pages:
         type: domain
         host: example.com
         warnDays: 30
-      # Your job calls /heartbeat/<token> on any of the server's names.
+      # Your job calls /api/heartbeat/<token> on any of the server's names.
       # It goes down when a ping is overdue.
       - name: Nightly backup
         type: heartbeat
