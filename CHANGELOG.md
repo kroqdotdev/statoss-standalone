@@ -19,6 +19,7 @@ StatOSS is now a whole monitoring server: a dashboard with accounts and teams, s
 - Server settings, in the environment, in `config.yaml` or in the dashboard. `.env.example` lists every variable.
 - The `proxy` profile of `docker-compose.yml`: Caddy with automatic certificates, for custom domains too.
 - Images `statoss-standalone-intake` and `statoss-prober`, for amd64 and arm64 like the app's.
+- `docker-compose.yml` maps `host.docker.internal` to the machine, so a check can reach a service on the same machine there. `localhost` in a check is the container itself.
 
 ### Changed
 
@@ -34,6 +35,10 @@ StatOSS is now a whole monitoring server: a dashboard with accounts and teams, s
 
 - `BASE_PATH`. The app is served at the root of a domain.
 - A component's `description` and a page's `url` in `config.yaml`. The log says when the file has them.
+
+### Fixed
+
+- A domain whose ending has no RDAP server, such as .de or .eu, no longer fails as not registered. Its check passes and shows no date, as for a registry that publishes none.
 
 ## 0.5.1 - 2026-12-02
 

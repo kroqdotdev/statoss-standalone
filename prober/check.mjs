@@ -1100,7 +1100,9 @@ async function certificateCheck(spec) {
 
 /**
  * Asks the registry through RDAP when the domain expires. Registries that
- * publish no expiry date pass, since the alternative is a false outage.
+ * publish no expiry date pass, since the alternative is a false outage. So do
+ * those without an RDAP server, such as .de and .eu: rdap.org then answers 404
+ * itself, where it sends every other question on to the registry.
  * @param {CheckSpec} spec
  * @returns {Promise<CheckOutcome>}
  */
@@ -1123,6 +1125,8 @@ async function domainCheck(spec) {
     const latencyMs = since(start);
     if (res.status === 404) {
       void res.body?.cancel().catch(() => {});
+      if (URL.parse(res.url)?.hostname === "rdap.org")
+        return { ok: true, statusCode: 404, latencyMs, error: null };
       return {
         ok: false,
         statusCode: 404,

@@ -473,6 +473,30 @@ describe("domain check", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("tells a domain nobody has from an ending without an RDAP server", async () => {
+    const notFound = (url: string) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          const res = new Response(null, { status: 404 });
+          Object.defineProperty(res, "url", { value: url });
+          return res;
+        }),
+      );
+    try {
+      notFound("https://rdap.verisign.com/com/v1/domain/example.com");
+      expect(
+        await runCheck({ type: "domain", url: "example.com" }),
+      ).toMatchObject({ ok: false, error: "domain not registered" });
+      notFound("https://rdap.org/domain/example.de");
+      expect(
+        await runCheck({ type: "domain", url: "example.de" }),
+      ).toMatchObject({ ok: true, error: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 /** A TCP server on loopback that runs `talk` on each connection. */
