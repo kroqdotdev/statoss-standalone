@@ -144,7 +144,7 @@ pages:
     # CSS added to the page, after its own.
     customCss: |
       h1 { letter-spacing: -0.01em; }
-    # Links at the foot of the page, 20 at most.
+    # Links at the foot of the page, 5 at most.
     footerLinks:
       - label: Example.com
         url: https://example.com

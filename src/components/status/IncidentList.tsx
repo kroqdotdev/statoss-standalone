@@ -75,25 +75,30 @@ export function incidentAnchor(id: string): string {
 
 /**
  * A post-mortem is typed as plain text. Blank lines separate paragraphs,
- * and a short line on its own with no full stop is a heading.
+ * and a short line on its own with no full stop is a heading, as is a line
+ * that starts with #, the way incident files write one.
  */
 export function postmortemBlocks(
   text: string,
 ): Array<{ heading: boolean; text: string }> {
   const blocks = text
+    // A marked heading stands alone, blank line after it or not.
+    .replace(/^(#{1,6}[ \t].*)$/gm, "\n$1\n")
     .split(/\n\s*\n/)
     .map((b) => b.trim())
     .filter((b) => b !== "");
-  if (blocks.length < 2)
-    return blocks.map((text) => ({ heading: false, text }));
-  return blocks.map((b, i) => ({
-    heading:
-      i < blocks.length - 1 &&
-      !b.includes("\n") &&
-      b.length <= 60 &&
-      !/[.!?,;:]$/.test(b),
-    text: b,
-  }));
+  return blocks.map((b, i) => {
+    const marked = /^#{1,6}[ \t]+(.+)$/.exec(b);
+    if (marked) return { heading: true, text: marked[1] };
+    return {
+      heading:
+        i < blocks.length - 1 &&
+        !b.includes("\n") &&
+        b.length <= 60 &&
+        !/[.!?,;:]$/.test(b),
+      text: b,
+    };
+  });
 }
 
 export function Postmortem({ text }: { text: string }) {
