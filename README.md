@@ -38,7 +38,7 @@ Paste this into Claude Code, Codex, Cursor or another coding agent. It checks yo
 ```text
 Set up StatOSS for me, the open source, self-hosted uptime monitor with status pages, by following https://statoss.com/install.md.
 
-Read the whole page word for word, with curl if your fetch tool gives you a summary, and stop and tell me if it does not load. Before you change anything, ask me what you need to know and cannot find out yourself.
+Read the whole page word for word, to its last line "End of the guide.", with curl if your fetch tool summarizes or cuts it. Stop and tell me if it does not load or that line is missing. Before you change anything, ask me what you need to know and cannot find out yourself.
 ```
 
 ## What is in it
