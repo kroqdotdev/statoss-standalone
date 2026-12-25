@@ -31,6 +31,16 @@ Open <http://localhost:3000> and make the first account. That account is the adm
 
 The image is `ghcr.io/kroqdotdev/statoss-standalone` for linux/amd64 and linux/arm64. `latest` is the newest release, and each release is also tagged by version, such as `1.0.0`, `1.0` and `1`. The container runs as user ID 1000 and listens on port 3000.
 
+## Have a coding agent set it up
+
+Paste this into Claude Code, Codex, Cursor or another coding agent. It checks your machine, asks what it needs to know, and sets up StatOSS with a first status page.
+
+```text
+Set up StatOSS for me, the open source, self-hosted uptime monitor with status pages, by following https://statoss.com/install.md.
+
+Read the whole page word for word, with curl if your fetch tool gives you a summary, and stop and tell me if it does not load. Before you change anything, ask me what you need to know and cannot find out yourself.
+```
+
 ## What is in it
 
 - **Monitors.** HTTP (any method, headers, body, expected status, a keyword that must be there or must not), TCP, DNS, ping, certificate expiry, domain expiry, heartbeats for scheduled jobs, and components with a state you set. A slow threshold makes slow a state of its own.
