@@ -1,71 +1,113 @@
-import { getDataVersion } from "./data-version";
+import { getDataVersion, getEditVersion } from "./data-version";
 
 interface Entry<T> {
+  /** The data version it was computed at, or for a timed entry the edit version. */
   version: number;
+  timed: boolean;
+  /** When a timed entry goes stale. */
+  expires: number;
   value: T;
 }
 
-const globals = globalThis as { __statusCache?: Map<string, Entry<unknown>> };
+const globals = globalThis as {
+  __statusCache?: Map<string, Entry<unknown>>;
+  __statusCacheSwept?: string;
+};
 
 function store(): Map<string, Entry<unknown>> {
   globals.__statusCache ??= new Map();
   return globals.__statusCache;
 }
 
+function servable(
+  entry: Entry<unknown>,
+  version: number,
+  edit: number,
+  now: number,
+): boolean {
+  return entry.timed
+    ? entry.version === edit && now < entry.expires
+    : entry.version === version;
+}
+
+/**
+ * Each time a version moves, drops every entry that can no longer be
+ * served: a per-tick entry is dead once the next tick lands, and one for a
+ * monitor since deleted would otherwise stay for the life of the process.
+ * What is left is at most one entry per live key.
+ */
+function sweep(
+  map: Map<string, Entry<unknown>>,
+  version: number,
+  edit: number,
+  now: number,
+): void {
+  const mark = `${version}:${edit}`;
+  if (globals.__statusCacheSwept === mark) return;
+  globals.__statusCacheSwept = mark;
+  for (const [key, entry] of map)
+    if (!servable(entry, version, edit, now)) map.delete(key);
+}
+
 /**
  * Returns the cached value for `key` unless the data version has moved since
- * it was computed. One entry per key, so the cache stays bounded by the
- * number of distinct keys (sites x monitors x ranges).
+ * it was computed, which it does with every tick.
  */
 export function cached<T>(
   key: string,
   compute: () => T,
   version = getDataVersion(),
 ): T {
-  const entry = store().get(key) as Entry<T> | undefined;
-  if (entry !== undefined && entry.version === version) return entry.value;
+  const map = store();
+  const edit = getEditVersion();
+  const now = Date.now();
+  sweep(map, version, edit, now);
+  const entry = map.get(key) as Entry<T> | undefined;
+  if (entry !== undefined && !entry.timed && entry.version === version)
+    return entry.value;
   const value = compute();
-  store().set(key, { version, value });
+  map.set(key, { version, timed: false, expires: Infinity, value });
   return value;
 }
 
-interface TimedEntry<T> {
-  until: number;
-  tag: string;
-  value: T;
-}
-
 /**
- * Like `cached`, but by the clock: the value is kept for `ttlMs`, or until
- * `tag` changes. The tag carries what the value depends on (a window's
- * end, a monitor's state), so a change there is seen at once. One entry
- * per key, like `cached`.
+ * Returns the value cached for `key` for up to `ttlMs`, and never past
+ * `until`, whatever ticks land in between; an edit still clears it.
  */
 export function cachedFor<T>(
   key: string,
-  tag: string,
   ttlMs: number,
   compute: () => T,
-  now = Date.now(),
+  until = Infinity,
 ): T {
-  const entry = store().get(key) as TimedEntry<T> | undefined;
+  const map = store();
+  const edit = getEditVersion();
+  const now = Date.now();
+  sweep(map, getDataVersion(), edit, now);
+  const entry = map.get(key) as Entry<T> | undefined;
   if (
     entry !== undefined &&
-    "until" in entry &&
-    entry.until > now &&
-    entry.tag === tag
+    entry.timed &&
+    entry.version === edit &&
+    now < entry.expires
   )
     return entry.value;
   const value = compute();
-  store().set(key, {
-    until: now + ttlMs,
-    tag,
+  map.set(key, {
+    version: edit,
+    timed: true,
+    expires: Math.min(now + ttlMs, until),
     value,
-  } as unknown as Entry<unknown>);
+  });
   return value;
 }
 
 /** For tests. */
 export function clearCache(): void {
   store().clear();
+}
+
+/** For tests: how many entries are held. */
+export function cacheSize(): number {
+  return store().size;
 }

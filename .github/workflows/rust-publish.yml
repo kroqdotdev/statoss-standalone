@@ -1,0 +1,68 @@
+name: Publish the Rust SDK
+
+# Publishes statoss (sdk-rust/) to crates.io when a tag rust-v<version> is
+# pushed on a commit of main, the version matching sdk-rust/Cargo.toml. To release:
+#   bump "version" in sdk-rust/Cargo.toml (and Cargo.lock: cargo update -p
+#   statoss --offline), merge to main, then
+#   git tag rust-v<version> && git push origin rust-v<version>
+#
+# Trusted publishing: crates.io trusts this workflow (owner kroqdotdev,
+# repository statoss-standalone, workflow rust-publish.yml, environment
+# crates-io), so the job asks GitHub for an
+# OIDC token and trades it for a short-lived crates.io token. No secret is kept.
+
+on:
+  push:
+    tags: ["rust-v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # The first step stops a tag that is not on main before any of its code runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: crates-io
+    permissions:
+      contents: read
+      # The OIDC token crates.io's trusted publishing trades for its own.
+      id-token: write
+    defaults:
+      run:
+        working-directory: sdk-rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # All of the history, so that origin/main is there to compare with;
+          # the checkout fetches it with the token, which is then dropped.
+          fetch-depth: 0
+
+      - name: The tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME names $GITHUB_SHA, which is not on main."
+            exit 1
+          }
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+
+      - name: The tag names the crate's version
+        run: |
+          want="${GITHUB_REF_NAME#rust-v}"
+          have=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          [ "$want" = "$have" ] || { echo "tag $GITHUB_REF_NAME, but sdk-rust/Cargo.toml says $have"; exit 1; }
+
+      - name: Test
+        run: cargo +stable test --locked --all-features
+
+      - id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo +stable publish --locked

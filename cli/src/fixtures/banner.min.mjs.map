@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/banner.ts"],
+  "sourcesContent": ["export function total(xs: number[]): number {\n  let t = 0;\n  for (const x of xs) t += x;\n  return t;\n}\n(globalThis as Record<string, unknown>).total = total;\n"],
+  "mappings": ";AAAO,SAASA,EAAMC,EAAsB,CAC1C,IAAI,EAAI,EACR,QAAWC,KAAKD,EAAI,GAAKC,EACzB,OAAO,CACT,CACC,WAAuC,MAAQF",
+  "names": ["total", "xs", "x"]
+}

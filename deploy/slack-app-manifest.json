@@ -1,0 +1,40 @@
+{
+  "display_information": {
+    "name": "StatOSS",
+    "description": "Incident updates and alerts from StatOSS, posted in a channel.",
+    "background_color": "#0c1512"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "StatOSS",
+      "always_online": false
+    }
+  },
+  "oauth_config": {
+    "redirect_urls": ["https://status.example.com/api/slack/callback"],
+    "scopes": {
+      "bot": [
+        "incoming-webhook",
+        "usergroups:read",
+        "usergroups:write",
+        "users:read",
+        "users:read.email"
+      ],
+      "bot_optional": [
+        "usergroups:read",
+        "usergroups:write",
+        "users:read",
+        "users:read.email"
+      ]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false,
+    "interactivity": {
+      "is_enabled": true,
+      "request_url": "https://status.example.com/api/slack/interact"
+    }
+  }
+}

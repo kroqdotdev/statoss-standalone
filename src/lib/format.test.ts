@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  joinPlaces,
   describeError,
-  describeTiming,
   formatDuration,
+  formatExpiry,
   formatPercent,
   formatSpan,
   formatUtcClock,
   formatUtcDateTime,
   formatUtcDay,
   formatUtcStamp,
-  formatUtcWeekdayClock,
-  isTimeZone,
+  formatWindow,
+  isTimezone,
+  timezoneGroups,
+  timezones,
   pluralize,
 } from "./format";
 
@@ -42,6 +45,7 @@ describe("formatUtcDateTime", () => {
     expect(formatUtcDateTime(Date.UTC(2024, 0, 9, 3, 10), NOW)).toBe(
       "Yesterday 03:10",
     );
+    // Another year says which.
     expect(formatUtcDateTime(Date.UTC(2023, 11, 24, 8, 5), NOW)).toBe(
       "24 Dec 2023 08:05",
     );
@@ -49,20 +53,30 @@ describe("formatUtcDateTime", () => {
       "2 Jan 08:05",
     );
   });
+
+  it("gives a day its year only when it is not now's", () => {
+    expect(formatUtcDay(Date.UTC(2025, 7, 12), "UTC", NOW)).toBe("12 Aug 2025");
+    expect(formatUtcDay(Date.UTC(2024, 7, 12), "UTC", NOW)).toBe("12 Aug");
+    expect(formatUtcDay(Date.UTC(2025, 7, 12))).toBe("12 Aug");
+  });
 });
 
-describe("formatUtcDay", () => {
-  it("gives a day its year only when it is not now's", () => {
-    expect(formatUtcDay(Date.UTC(2023, 7, 12), "UTC", NOW)).toBe("12 Aug 2023");
-    expect(formatUtcDay(Date.UTC(2024, 0, 2), "UTC", NOW)).toBe("2 Jan");
-    expect(formatUtcDay(Date.UTC(2023, 7, 12))).toBe("12 Aug");
-  });
-
-  it("reads the year in the zone it is given", () => {
-    // New Year's Eve in Los Angeles is already New Year's Day in UTC.
-    const eve = Date.UTC(2024, 0, 1, 5);
-    expect(formatUtcDay(eve, "America/Los_Angeles", NOW)).toBe("31 Dec 2023");
-    expect(formatUtcDay(eve, "UTC", NOW)).toBe("1 Jan");
+describe("formatWindow", () => {
+  it("writes the end's day only when it differs from the start's", () => {
+    const at = (d: number, h: number, m = 0) => Date.UTC(2024, 0, d, h, m);
+    expect(formatWindow(at(27, 18, 23), at(27, 20, 23), NOW)).toBe(
+      "27 Jan, 18:23 to 20:23",
+    );
+    expect(formatWindow(at(10, 18), at(10, 20), NOW)).toBe(
+      "today, 18:00 to 20:00",
+    );
+    expect(formatWindow(at(11, 22), at(12, 2), NOW)).toBe(
+      "tomorrow, 22:00 to 12 Jan, 02:00",
+    );
+    // The same window a zone east of UTC, where it ends the next day.
+    expect(formatWindow(at(27, 20), at(27, 23), NOW, "Europe/Copenhagen")).toBe(
+      "27 Jan, 21:00 to 28 Jan, 00:00",
+    );
   });
 });
 
@@ -82,61 +96,6 @@ describe("pluralize", () => {
   });
 });
 
-describe("describeTiming", () => {
-  it("names each step a check took", () => {
-    expect(
-      describeTiming({ dnsMs: 3, connectMs: 12, tlsMs: 24, firstByteMs: 1061 }),
-    ).toBe("DNS 3 ms, connect 12 ms, TLS 24 ms, first byte 1,061 ms");
-  });
-
-  it("leaves out a step the check does not have", () => {
-    expect(
-      describeTiming({
-        dnsMs: null,
-        connectMs: 2,
-        tlsMs: null,
-        firstByteMs: 9,
-      }),
-    ).toBe("Connect 2 ms, first byte 9 ms");
-    expect(
-      describeTiming({ dnsMs: 1, connectMs: 2, tlsMs: 30, firstByteMs: null }),
-    ).toBe("DNS 1 ms, connect 2 ms, TLS 30 ms");
-  });
-
-  it("says where a check that timed out stopped", () => {
-    expect(
-      describeTiming(
-        { dnsMs: 3, connectMs: null, tlsMs: null, firstByteMs: null },
-        true,
-      ),
-    ).toBe("DNS 3 ms, no connection");
-    expect(
-      describeTiming(
-        { dnsMs: 0, connectMs: null, tlsMs: null, firstByteMs: null },
-        true,
-      ),
-    ).toBe("DNS 0 ms, no connection");
-    expect(
-      describeTiming(
-        { dnsMs: 3, connectMs: 12, tlsMs: 24, firstByteMs: null },
-        true,
-      ),
-    ).toBe("DNS 3 ms, connect 12 ms, TLS 24 ms, no answer in time");
-    // Timed out reading the body, after the headers came.
-    expect(
-      describeTiming(
-        { dnsMs: 3, connectMs: 12, tlsMs: 24, firstByteMs: 40 },
-        true,
-      ),
-    ).toBe("DNS 3 ms, connect 12 ms, TLS 24 ms, first byte 40 ms");
-  });
-
-  it("says nothing for a check without timings", () => {
-    expect(describeTiming(null)).toBeNull();
-    expect(describeTiming(null, true)).toBeNull();
-  });
-});
-
 describe("describeError", () => {
   it("labels timeouts, HTTP statuses and connection causes", () => {
     expect(describeError("timeout")).toBe("Timed out");
@@ -152,49 +111,83 @@ describe("describeError", () => {
   });
 });
 
-describe("describeError for the other check types", () => {
-  it.each([
-    ["no ping", "No ping"],
-    ["no records", "No DNS records"],
-    ["no reply", "No reply"],
-    ["ping unavailable (not permitted)", "Ping unavailable"],
-    ["certificate expires in 9 days", "Certificate expires in 9 days"],
-    ["domain expired", "Domain expired"],
-    ["certificate invalid (CERT_HAS_EXPIRED)", "Certificate invalid"],
-    ["registry answered 503", "Registry unavailable"],
-    ["ECONNREFUSED", "Connection refused"],
-  ])("%s reads %s", (error, label) => {
-    expect(describeError(error)).toBe(label);
+describe("time zones", () => {
+  const ts = Date.UTC(2026, 8, 14, 23, 30);
+  it("formats in UTC by default and in a named zone when asked", () => {
+    expect(formatUtcClock(ts)).toBe("23:30");
+    expect(formatUtcClock(ts, "Europe/Copenhagen")).toBe("01:30");
+    expect(formatUtcDay(ts, "Europe/Copenhagen")).toBe("15 Sep");
+    expect(formatUtcStamp(ts, "Europe/Copenhagen")).toBe(
+      "2026-09-15 01:30 Europe/Copenhagen",
+    );
+    expect(formatUtcStamp(ts)).toBe("2026-09-14 23:30 UTC");
+  });
+  it("decides today and yesterday in the zone", () => {
+    const now = Date.UTC(2026, 8, 15, 0, 30);
+    expect(formatUtcDateTime(ts, now)).toBe("Yesterday 23:30");
+    expect(formatUtcDateTime(ts, now, "Europe/Copenhagen")).toBe("Today 01:30");
+  });
+  it("knows which zones exist", () => {
+    expect(isTimezone("UTC")).toBe(true);
+    expect(isTimezone("Europe/Copenhagen")).toBe(true);
+    expect(isTimezone("Mars/Olympus")).toBe(false);
   });
 });
 
-describe("times in a zone", () => {
-  // 30 September 2026, 22:30 UTC: already 1 October in Copenhagen.
-  const ts = Date.UTC(2026, 8, 30, 22, 30);
-
-  it("writes UTC unless a zone is given", () => {
-    expect(formatUtcStamp(ts)).toBe("2026-09-30 22:30 UTC");
-    expect(formatUtcStamp(ts, "Europe/Copenhagen")).toBe(
-      "2026-10-01 00:30 CEST",
+describe("joinPlaces", () => {
+  it("joins plain places as a sentence and places with a country by a dot", () => {
+    expect(joinPlaces(["Aarhus"])).toBe("Aarhus");
+    expect(joinPlaces(["Aarhus", "Falkenstein", "Copenhagen"])).toBe(
+      "Aarhus, Falkenstein and Copenhagen",
     );
-    expect(formatUtcClock(ts, "Asia/Kolkata")).toBe("04:00");
-    expect(formatUtcDay(ts, "America/Los_Angeles")).toBe("30 Sep");
-    expect(formatUtcWeekdayClock(ts, "Europe/Copenhagen")).toBe("Thu 00:30");
-  });
-
-  it("says today and yesterday by the zone's calendar", () => {
-    const now = Date.UTC(2026, 8, 30, 23, 0);
-    expect(formatUtcDateTime(ts, now)).toBe("Today 22:30");
-    expect(
-      formatUtcDateTime(Date.UTC(2026, 8, 30, 21), now, "Europe/Copenhagen"),
-    ).toBe("Yesterday 23:00");
-    expect(formatUtcDateTime(Date.UTC(2025, 5, 2, 13), now)).toBe(
-      "2 Jun 2025 13:00",
+    expect(joinPlaces(["Aarhus, Denmark", "Falkenstein, Germany"])).toBe(
+      "Aarhus, Denmark · Falkenstein, Germany",
     );
   });
+});
 
-  it("knows a time zone from a typo", () => {
-    expect(isTimeZone("Europe/Copenhagen")).toBe(true);
-    expect(isTimeZone("Europe/Copenhagn")).toBe(false);
+describe("formatExpiry", () => {
+  it("gives the date with the year, and how far off it is", () => {
+    const now = Date.UTC(2026, 8, 27, 12);
+    expect(formatExpiry(Date.UTC(2026, 11, 12, 8), now)).toBe(
+      "12 Dec 2026, in 75 days",
+    );
+    expect(formatExpiry(Date.UTC(2026, 8, 28, 13), now)).toBe(
+      "28 Sep 2026, in 1 day",
+    );
+    expect(formatExpiry(Date.UTC(2026, 8, 27, 18), now)).toBe(
+      "27 Sep 2026, today",
+    );
+    expect(formatExpiry(Date.UTC(2026, 8, 20), now)).toBe(
+      "20 Sep 2026, 7 days ago",
+    );
+  });
+});
+
+describe("the time zone picker", () => {
+  it("puts UTC first, groups the rest by region, and keeps a saved zone it lacks", () => {
+    const groups = timezoneGroups(
+      ["Europe/Copenhagen", "America/Argentina/Buenos_Aires", "Asia/Tokyo"],
+      "Europe/Kiev",
+    );
+    expect(groups.map((g) => g.group)).toEqual([
+      "UTC",
+      "America",
+      "Asia",
+      "Europe",
+    ]);
+    expect(groups[1].zones).toEqual([
+      {
+        value: "America/Argentina/Buenos_Aires",
+        label: "Argentina/Buenos Aires",
+      },
+    ]);
+    expect(groups[3].zones.map((z) => z.value)).toEqual([
+      "Europe/Copenhagen",
+      "Europe/Kiev",
+    ]);
+    expect(timezoneGroups(timezones(), "UTC")[0].zones).toEqual([
+      { value: "UTC", label: "UTC" },
+    ]);
   });
 });

@@ -1,0 +1,89 @@
+name: Compatibility
+
+# Real senders against a built StatOSS: Prometheus Alertmanager's
+# PagerDuty and Opsgenie receivers, and PagerDuty's and Opsgenie's
+# official Python SDKs, pointed at the intake routes (scripts/compat), with
+# a read-only token and no secrets. Alertmanager is
+# pinned by version and checksum, the SDKs by version. Weekly, by hand,
+# and when the intake changes on main.
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - src/lib/intake*.ts
+      - src/lib/alert-records.ts
+      - src/app/api/intake/**
+      - scripts/compat/**
+      - .github/workflows/compat.yml
+
+permissions:
+  contents: read
+
+jobs:
+  senders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ALERTMANAGER_VERSION: 0.34.1
+      ALERTMANAGER_SHA256: 265b9d1e55ef0d5306a436018af6d2b686c2ce051f03d968f7464ecb1372a7e8
+      DB_PATH: .e2e/compat.db
+      # Throwaway values, as the journeys use: nothing here is real.
+      BETTER_AUTH_SECRET: compat-only-secret-long-enough-for-better-auth
+      SECRETS_KEY: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+      APP_URL: http://localhost:3222
+      ROOT_DOMAIN: statoss.test
+      SMTP_HOST: ""
+      SCHEDULER_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Seed a database and add a source
+        run: |
+          pnpm exec tsx e2e/seed.ts
+          echo "STATOSS_KEY=$(pnpm exec tsx scripts/compat/source.ts | tail -n 1)" >> "$GITHUB_ENV"
+
+      - name: Start StatOSS
+        run: |
+          nohup pnpm next start -p 3222 > "$RUNNER_TEMP/app.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -sf http://localhost:3222/api/live > /dev/null && exit 0
+            sleep 1
+          done
+          echo "StatOSS did not start"
+          exit 1
+
+      - name: Install Alertmanager
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/am.tar.gz" \
+            "https://github.com/prometheus/alertmanager/releases/download/v${ALERTMANAGER_VERSION}/alertmanager-${ALERTMANAGER_VERSION}.linux-amd64.tar.gz"
+          echo "${ALERTMANAGER_SHA256}  $RUNNER_TEMP/am.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/am.tar.gz" -C "$RUNNER_TEMP"
+          echo "ALERTMANAGER=$RUNNER_TEMP/alertmanager-${ALERTMANAGER_VERSION}.linux-amd64/alertmanager" >> "$GITHUB_ENV"
+
+      - name: Install the Python SDKs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet opsgenie-sdk==2.1.5 pagerduty==7.0.1
+          echo "PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+
+      - name: Send through them
+        run: scripts/compat/check.sh
+        env:
+          STATOSS_BASE: http://localhost:3222
+
+      - name: The app's log
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/app.log"

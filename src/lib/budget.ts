@@ -20,24 +20,57 @@ export function monthName(ts: number): string {
   });
 }
 
-export interface ErrorBudget {
-  /** The uptime target in percent. */
-  target: number;
-  /** Checks passed over checks run this month, in percent, or null before any. */
-  uptime: number | null;
-  /** The month's allowance, from the target and the month's length. */
-  budgetMinutes: number;
-  /** The share of failed checks applied to the time the checks covered. */
-  downMinutes: number;
-  slowMinutes: number;
-  remainingMinutes: number;
-  /** Minutes of the month gone by. */
-  elapsedMinutes: number;
-  monthMinutes: number;
+/** "2026-09", the key a report is filed under. */
+export function monthKey(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** The budget's window: the past 30 days. */
+export const BUDGET_DAYS = 30;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+const BUDGET_MINUTES = BUDGET_DAYS * 24 * 60;
+
+/**
+ * [start, end) of the past 30 days at `now`: today so far and the 29 whole
+ * UTC days before it. Rollups that old are whole UTC days, so the window
+ * starts at a midnight rather than cutting a day; it never reaches back
+ * past 30 days, and an outage drops out 29 to 30 days after it. The
+ * totals' `hours` say how much time they cover, which is what
+ * minutesCovered spreads failed checks over.
+ */
+export function budgetWindow(now: number): { start: number; end: number } {
+  const today = Math.floor(now / DAY_MS) * DAY_MS;
+  return { start: today - (BUDGET_DAYS - 1) * DAY_MS, end: now + 1 };
 }
 
 /**
- * Sums summaries across a site's monitors. The mean response time is over
+ * The downtime a target allows over a span, in whole minutes, except that
+ * a 99.999% target leaves under a minute a month and rounding that to
+ * nothing would read as "0 min budget".
+ */
+export function allowedMinutes(target: number, spanMinutes: number): number {
+  const raw = ((100 - target) / 100) * spanMinutes;
+  return raw < 1 ? raw : Math.round(raw);
+}
+
+export interface ErrorBudget {
+  /** The uptime target in percent. */
+  target: number;
+  /** Checks passed over checks run in the past 30 days, in percent, or null before any. */
+  uptime: number | null;
+  /** The allowance for 30 days, from the target. */
+  budgetMinutes: number;
+  /** The share of failed checks applied to the time the checks cover. */
+  downMinutes: number;
+  slowMinutes: number;
+  remainingMinutes: number;
+  /** The window's length: 30 days in minutes. */
+  windowMinutes: number;
+}
+
+/**
+ * Sums summaries across a page's monitors. The mean response time is over
  * the readings each part's mean was taken from, so a heartbeat (no response
  * time) does not pull it down.
  */
@@ -68,8 +101,8 @@ export function combine(parts: WindowSummary[]): WindowSummary {
 
 /**
  * The minutes a share of checks stands for. Checks cover the hours they
- * ran in, not the whole span: a monitor added on the 28th that failed a
- * tenth of its checks was down a tenth of two days, not of the month.
+ * ran in, not the whole span: a monitor added two days ago that failed a
+ * tenth of its checks was down a tenth of two days, not of the span.
  */
 export function minutesCovered(
   part: number,
@@ -81,35 +114,29 @@ export function minutesCovered(
     totals.hours !== undefined
       ? Math.min(spanMinutes, totals.hours * 60)
       : spanMinutes;
-  // Kept to the fraction: with a target close to 100% the allowance can be
-  // under a minute, and rounding would hide it being spent.
-  return (part / totals.total) * covered;
+  return Math.round((part / totals.total) * covered);
 }
 
 /**
- * The month so far against a target. Down time is the share of checks that
- * failed applied to the minutes they covered. Maintenance checks are not in
- * the totals, so they never spend budget.
+ * The past 30 days against a target. The budget is a fixed allowance for
+ * 30 days, so it does not reset on the 1st. Down time is the share of
+ * checks that failed applied to the time the checks cover, which is the
+ * honest figure when checks are a minute apart and stays sane on the
+ * five-minute plan. Maintenance checks are not in the totals, so they
+ * never spend budget.
  */
 export function errorBudget(
   totals: WindowSummary,
   target: number,
-  now: number,
 ): ErrorBudget {
-  const { start, end } = monthWindow(now);
-  const monthMinutes = Math.round((end - start) / MINUTE_MS);
-  const elapsedMinutes = Math.max(1, Math.round((now - start) / MINUTE_MS));
-  // Whole minutes, except that a 99.999% target leaves under a minute a
-  // month and rounding that to nothing would read as "0 min budget".
-  const rawBudget = ((100 - target) / 100) * monthMinutes;
-  const budgetMinutes = rawBudget < 1 ? rawBudget : Math.round(rawBudget);
+  const budgetMinutes = allowedMinutes(target, BUDGET_MINUTES);
   const uptime = totals.total === 0 ? null : (totals.up / totals.total) * 100;
   const downMinutes = minutesCovered(
     totals.total - totals.up,
     totals,
-    elapsedMinutes,
+    BUDGET_MINUTES,
   );
-  const slowMinutes = minutesCovered(totals.slow, totals, elapsedMinutes);
+  const slowMinutes = minutesCovered(totals.slow, totals, BUDGET_MINUTES);
   return {
     target,
     uptime,
@@ -117,22 +144,18 @@ export function errorBudget(
     downMinutes,
     slowMinutes,
     remainingMinutes: budgetMinutes - downMinutes,
-    elapsedMinutes,
-    monthMinutes,
+    windowMinutes: BUDGET_MINUTES,
   };
 }
 
-/** This month's totals for a site's monitors, from the hourly totals. */
-export function monthTotals(
+/** The past 30 days' totals for a set of monitors, from the rollups. */
+export function budgetTotals(
   db: Database.Database,
-  site: string,
-  monitors: string[],
+  monitorIds: string[],
   now: number,
 ): WindowSummary {
-  const { start, end } = monthWindow(now);
-  return combine(
-    monitors.map((monitor) => rollupSummary(db, site, monitor, start, end)),
-  );
+  const { start, end } = budgetWindow(now);
+  return combine(monitorIds.map((id) => rollupSummary(db, id, start, end)));
 }
 
 /** "99.97%" or "100%". Rounded down: one failed check never reads as 100. */
@@ -153,29 +176,21 @@ export function formatMinutes(minutes: number): string {
 }
 
 /**
- * The one sentence the page shows when a target is set. Example:
- * "September so far: 99.97% up against a 99.9% target. 12 min of the 43 min
+ * The one sentence the public page shows when a target is set. Example:
+ * "Past 30 days: 99.97% up against a 99.9% target. 12 min of the 43 min
  * downtime budget spent."
  */
-export function describeBudget(b: ErrorBudget, now: number): string {
-  const month = monthName(now).split(" ")[0];
+export function describeBudget(b: ErrorBudget): string {
   if (b.uptime === null)
-    return `${month}: no checks yet against a ${b.target}% target.`;
-  // "the 43 min downtime budget", or for a target that leaves under a
-  // minute, "the downtime budget of under a minute".
-  const small = b.budgetMinutes > 0 && b.budgetMinutes < 1;
-  const budget = (word: string) =>
-    small
-      ? `the ${word} of under a minute`
-      : `the ${formatMinutes(b.budgetMinutes)} ${word}`;
+    return `Past 30 days: no checks yet against a ${b.target}% target.`;
   const spent =
     b.downMinutes === 0
-      ? `None of ${budget("downtime budget")} spent`
+      ? `None of the ${formatMinutes(b.budgetMinutes)} downtime budget spent`
       : b.remainingMinutes >= 0
-        ? `${formatMinutes(b.downMinutes)} of ${budget("downtime budget")} spent`
-        : `${formatMinutes(b.downMinutes)} down, ${formatMinutes(-b.remainingMinutes)} over ${budget("budget")}`;
-  // The month's total, not a streak: the monitor rows show streaks.
+        ? `${formatMinutes(b.downMinutes)} of the ${formatMinutes(b.budgetMinutes)} downtime budget spent`
+        : `${formatMinutes(b.downMinutes)} down, ${formatMinutes(-b.remainingMinutes)} over the ${formatMinutes(b.budgetMinutes)} budget`;
+  // The window's total, not a streak: the monitor rows show streaks.
   const slow =
     b.slowMinutes > 0 ? ` ${formatMinutes(b.slowMinutes)} slow in total.` : "";
-  return `${month} so far: ${formatUptime(b.uptime)} up against a ${b.target}% target. ${spent}.${slow}`;
+  return `Past 30 days: ${formatUptime(b.uptime)} up against a ${b.target}% target. ${spent}.${slow}`;
 }

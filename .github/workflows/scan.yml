@@ -1,10 +1,11 @@
 name: Image scan
 
-# The published image, built from this commit and scanned for known
-# vulnerabilities that have a fix. Grype reads the Debian packages and the
-# node modules inside it. It is pinned by version and checksum. A finding
+# The images docker-compose.yml runs, scanned for known vulnerabilities that
+# have a fix: the app, the intake and the prober, built from this commit, and
+# Caddy as published. Grype reads the Debian packages, the node modules and
+# the Go modules inside them. It is pinned by version and checksum. A finding
 # that does not apply goes in .grype.yaml with the reason. Weekly, by hand,
-# and when the image's recipe changes.
+# and when an image's recipe changes.
 
 on:
   schedule:
@@ -13,6 +14,9 @@ on:
   pull_request:
     paths:
       - Dockerfile
+      - intake/Dockerfile
+      - prober/Dockerfile
+      - docker-compose.yml
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -22,6 +26,9 @@ on:
     branches: [main]
     paths:
       - Dockerfile
+      - intake/Dockerfile
+      - prober/Dockerfile
+      - docker-compose.yml
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -39,7 +46,7 @@ jobs:
       GRYPE_VERSION: 0.119.0
       GRYPE_SHA256: 3fa2dc4b924621ab65404cf08d0b8438d896d80ab949c9d5a4ca283c36004c9b
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -50,10 +57,22 @@ jobs:
           echo "${GRYPE_SHA256}  $RUNNER_TEMP/grype.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/grype.tar.gz" -C "$RUNNER_TEMP" grype
 
-      - name: Build the image
-        run: docker build --pull -t statoss-standalone:scan .
+      - name: Build the images
+        run: |
+          docker build --pull -t statoss-standalone:scan .
+          docker build --pull -t statoss-standalone-intake:scan intake
+          docker build --pull -t statoss-prober:scan prober
+          caddy=$(grep -oE 'caddy:[0-9][^[:space:]]+' docker-compose.yml | head -n 1)
+          docker pull "$caddy"
+          echo "CADDY=$caddy" >> "$GITHUB_ENV"
 
       - name: Scan
         run: |
-          "$RUNNER_TEMP/grype" docker:statoss-standalone:scan \
-            --config .grype.yaml --only-fixed --fail-on high
+          status=0
+          for image in statoss-standalone:scan statoss-standalone-intake:scan statoss-prober:scan "$CADDY"; do
+            echo "::group::$image"
+            "$RUNNER_TEMP/grype" "docker:$image" \
+              --config .grype.yaml --only-fixed --fail-on high || status=1
+            echo "::endgroup::"
+          done
+          exit $status

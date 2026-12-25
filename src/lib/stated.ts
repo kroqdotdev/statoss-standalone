@@ -1,24 +1,20 @@
-import type { ComponentState } from "./config";
 import type { IncidentView } from "./incidents";
 import { maintenancePhase } from "./incidents";
 import type { IncidentImpact, MonitorStatus } from "./state";
 
 /**
- * What the operator has said about a row, beside what its checks say: an
- * open incident's state for it, and whether a maintenance window covers it
- * now. The row shows the worse of an incident's state and its checks; a
- * window in progress shows "Under maintenance" instead of the checks,
- * which are not counted meanwhile.
+ * What the owner has said about a monitor's row, beside what its checks
+ * say: an open incident's state for it, and whether a maintenance window
+ * covers it now. The row shows the worse of an incident's state and its
+ * checks; a window in progress shows "Under maintenance" instead of the
+ * checks, which are not counted meanwhile.
  */
 export interface Stated {
   /** The worst state an open incident gives the row, or null. */
   impact: Exclude<IncidentImpact, "none"> | null;
   /** When that incident began. */
   since: number | null;
-  /**
-   * An open incident that names the row: the one behind the state, or the
-   * first with an impact, for the row's link.
-   */
+  /** The incident behind the state, for the row's link. */
   incident: { id: string; title: string } | null;
   /** When the maintenance window covering the row now ends, or null. */
   maintenanceUntil: number | null;
@@ -26,46 +22,40 @@ export interface Stated {
 
 const RANK = { none: 0, degraded: 1, partial: 2, major: 3 } as const;
 
-export const IMPACT_LABELS: Record<Exclude<IncidentImpact, "none">, string> = {
-  degraded: "Degraded",
-  partial: "Partial outage",
-  major: "Major outage",
-};
-
-/** What the site's open incidents and maintenance say about each row. */
-export function statedByName(
+/** What the page's open incidents and maintenance say about each monitor. */
+export function statedByMonitor(
   current: IncidentView[],
-  names: string[],
+  monitorIds: string[],
   now: number,
 ): Map<string, Stated> {
   const out = new Map<string, Stated>();
-  const at = (name: string): Stated => {
-    let s = out.get(name);
+  const at = (id: string): Stated => {
+    let s = out.get(id);
     if (!s) {
       s = { impact: null, since: null, incident: null, maintenanceUntil: null };
-      out.set(name, s);
+      out.set(id, s);
     }
     return s;
   };
   for (const view of current) {
     if (view.kind === "incident") {
       if (view.resolvedAt !== null) continue;
-      for (const name of view.monitors) {
-        const state = view.states[name] ?? "none";
-        const s = at(name);
-        if (state !== "none") {
-          if (s.impact === null || RANK[state] > RANK[s.impact]) {
-            s.impact = state;
-            s.since = view.startedAt;
-            s.incident = { id: view.id, title: view.title };
-          }
-        } else if (s.incident === null && view.impact !== "none") {
+      for (const m of view.monitors) {
+        if (m.impact === "none") continue;
+        const s = at(m.id);
+        if (s.impact === null || RANK[m.impact] > RANK[s.impact]) {
+          s.impact = m.impact;
+          s.since = view.startedAt;
           s.incident = { id: view.id, title: view.title };
         }
       }
     } else if (maintenancePhase(view, now) === "in-progress") {
-      for (const name of view.monitors.length === 0 ? names : view.monitors) {
-        const s = at(name);
+      const covered =
+        view.monitors.length === 0
+          ? monitorIds
+          : view.monitors.map((m) => m.id);
+      for (const id of covered) {
+        const s = at(id);
         s.maintenanceUntil = Math.max(
           s.maintenanceUntil ?? 0,
           view.endsAt ?? now,
@@ -106,28 +96,3 @@ export function statusWithStated(
   if (shownState(status, stated) !== "stated" || !stated?.impact) return status;
   return stated.impact === "degraded" ? "slow" : "down";
 }
-
-/** A component's state: the file's, or an open incident's when that is worse. */
-export function componentState(
-  configured: ComponentState,
-  stated: Stated | undefined,
-): ComponentState {
-  const own = configured === "operational" ? 0 : RANK[configured];
-  return stated?.impact && RANK[stated.impact] > own
-    ? stated.impact
-    : configured;
-}
-
-/** A component's state in the words a monitor's status uses. */
-export function componentStatus(state: ComponentState): MonitorStatus {
-  return state === "operational"
-    ? "up"
-    : state === "degraded"
-      ? "slow"
-      : "down";
-}
-
-export const COMPONENT_LABELS: Record<ComponentState, string> = {
-  operational: "Operational",
-  ...IMPACT_LABELS,
-};

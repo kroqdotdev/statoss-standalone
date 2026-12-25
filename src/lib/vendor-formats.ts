@@ -18,12 +18,7 @@ const isObject = (v: unknown): v is Json =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const RANK: Record<VendorState, number> = {
-  up: 0,
-  unknown: 0,
-  slow: 1,
-  down: 2,
-};
+const RANK: Record<VendorState, number> = { up: 0, slow: 1, down: 2 };
 const worst = (states: VendorState[]): VendorState =>
   states.reduce<VendorState>((a, b) => (RANK[b] > RANK[a] ? b : a), "up");
 
@@ -40,7 +35,7 @@ function webUrl(value: unknown): string | null {
   }
 }
 
-/** The parts that have a name. */
+/** Names unique in order: a page that repeats one under two headings keeps the first. */
 function named(components: VendorComponent[]): VendorComponent[] {
   return components.filter((c) => c.name !== "");
 }
@@ -91,6 +86,8 @@ export function parseInstatus(
       .map((r) => ({
         name: text(r.name),
         state: INSTATUS_COMPONENT[text(r.status)] ?? "up",
+        detail: text(r.status).toLowerCase(),
+        group: isObject(r.group) ? text(r.group.name) || null : null,
       })),
   );
   const incidents: VendorIncident[] = list(summary.activeIncidents)
@@ -155,6 +152,9 @@ export function parseBetterStack(
   const included = list(body.included).filter(isObject);
   const of = (type: string) => included.filter((i) => text(i.type) === type);
   const attrs = (i: Json): Json => (isObject(i.attributes) ? i.attributes : {});
+  const sections = new Map(
+    of("status_page_section").map((s) => [text(s.id), text(attrs(s).name)]),
+  );
   const resources = of("status_page_resource");
   const nameOf = new Map(
     resources.map((r) => [text(r.id), text(attrs(r).public_name)]),
@@ -165,6 +165,8 @@ export function parseBetterStack(
       return {
         name: text(a.public_name),
         state: BETTER_STACK[text(a.status)] ?? "up",
+        detail: text(a.status),
+        group: sections.get(String(a.status_page_section_id ?? "")) || null,
       };
     }),
   );
@@ -244,10 +246,16 @@ export function parseSorry(
   const rows = list(isObject(components) ? components.components : []).filter(
     isObject,
   );
+  const byId = new Map(rows.map((r) => [String(r.id ?? ""), text(r.name)]));
   const parts = named(
     rows.map((r) => ({
       name: text(r.name),
       state: SORRY_COMPONENT[text(r.state)] ?? "up",
+      detail: text(r.state),
+      group:
+        r.parent_id === null || r.parent_id === undefined
+          ? null
+          : byId.get(String(r.parent_id)) || null,
     })),
   );
   const incidents = notices
@@ -324,7 +332,12 @@ export function parseStatusIo(
   const code = (v: unknown) => STATUS_IO[Number(v)] ?? "up";
   const parts: VendorComponent[] = [];
   for (const c of list(result.status).filter(isObject)) {
-    parts.push({ name: text(c.name), state: code(c.status_code) });
+    parts.push({
+      name: text(c.name),
+      state: code(c.status_code),
+      detail: text(c.status),
+      group: null,
+    });
     // Containers are where a component runs, e.g. Neon's regions.
     const inside = list(c.containers).filter(isObject);
     if (inside.length > 1)
@@ -332,6 +345,8 @@ export function parseStatusIo(
         parts.push({
           name: `${text(c.name)} (${text(k.name)})`,
           state: code(k.status_code),
+          detail: text(k.status),
+          group: text(c.name) || null,
         });
   }
   const incidents = list(result.incidents)
@@ -396,6 +411,8 @@ export function parseHeroku(body: unknown, pageUrl: string): VendorReading {
       .map((s) => ({
         name: text(s.system),
         state: HEROKU[text(s.status)] ?? "up",
+        detail: text(s.status),
+        group: null,
       })),
   );
   const incidents = list(body.incidents)
@@ -463,14 +480,15 @@ export function parseSlack(body: unknown, pageUrl: string): VendorReading {
       ...open.flatMap((i) => list(i.services).map(text)),
     ]),
   ].filter((n) => n !== "");
-  const parts = names.map((name) => ({
-    name,
-    state: worst(
-      open
-        .filter((i) => list(i.services).map(text).includes(name))
-        .map(stateOf),
-    ),
-  }));
+  const parts = names.map((name) => {
+    const hit = open.filter((i) => list(i.services).map(text).includes(name));
+    return {
+      name,
+      state: worst(hit.map(stateOf)),
+      detail: hit.length > 0 ? text(hit[0].type) : "ok",
+      group: null,
+    };
+  });
   return {
     name: "Slack",
     state: worst(open.map(stateOf)),

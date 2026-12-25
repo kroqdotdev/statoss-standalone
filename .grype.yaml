@@ -1,3 +1,4 @@
 # Findings the image scan (.github/workflows/scan.yml) leaves out, each with
-# the reason it does not apply. Empty for now.
+# the reason it does not apply. An entry names the vulnerability, and the
+# package when it should not cover others. Empty for now.
 ignore: []

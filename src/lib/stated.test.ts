@@ -1,142 +1,100 @@
 import { describe, expect, it } from "vitest";
 import type { IncidentView } from "./incidents";
-import {
-  componentState,
-  componentStatus,
-  shownState,
-  statedByName,
-  statusWithStated,
-} from "./stated";
+import { shownState, statedByMonitor, statusWithStated } from "./stated";
 
-const NOW = Date.UTC(2026, 8, 30, 12);
-const HOUR = 60 * 60_000;
+const NOW = Date.UTC(2026, 8, 26, 12);
+const H = 3_600_000;
 
-const incident = (over: Partial<IncidentView>): IncidentView => ({
-  id: "i",
-  kind: "incident",
-  title: "Trouble",
-  status: "investigating",
-  impact: "partial",
-  startedAt: NOW - HOUR,
-  endsAt: null,
-  resolvedAt: null,
-  auto: false,
-  postmortem: null,
-  monitors: [],
-  states: {},
-  updates: [],
-  ...over,
-});
+function view(over: Partial<IncidentView>): IncidentView {
+  return {
+    id: "i",
+    kind: "incident",
+    title: "Checkout is down",
+    status: "investigating",
+    impact: "partial",
+    startedAt: NOW - H,
+    endsAt: null,
+    resolvedAt: null,
+    auto: false,
+    postmortem: null,
+    monitors: [],
+    updates: [],
+    ...over,
+  };
+}
 
-describe("statedByName", () => {
-  it("takes the worst state open incidents give a row", () => {
-    const stated = statedByName(
+describe("what the owner has said about a row", () => {
+  it("takes the worst open incident's state, and a window in progress", () => {
+    const stated = statedByMonitor(
       [
-        incident({ id: "a", monitors: ["API"], states: { API: "degraded" } }),
-        incident({ id: "b", monitors: ["API"], states: { API: "major" } }),
-        incident({
-          id: "c",
-          monitors: ["API"],
-          states: { API: "major" },
-          resolvedAt: NOW,
+        view({
+          id: "a",
+          monitors: [{ id: "m1", name: "", impact: "degraded" }],
+        }),
+        view({
+          id: "b",
+          title: "Worse",
+          monitors: [
+            { id: "m1", name: "", impact: "major" },
+            { id: "m2", name: "", impact: "none" },
+          ],
+        }),
+        view({
+          id: "w",
+          kind: "maintenance",
+          startedAt: NOW - H,
+          endsAt: NOW + H,
+        }),
+        view({
+          id: "later",
+          kind: "maintenance",
+          startedAt: NOW + H,
+          endsAt: NOW + 2 * H,
+          monitors: [{ id: "m3", name: "", impact: "none" }],
         }),
       ],
-      ["API", "Web"],
+      ["m1", "m2", "m3"],
       NOW,
     );
-    expect(stated.get("API")).toMatchObject({
+    expect(stated.get("m1")).toMatchObject({
       impact: "major",
-      incident: { id: "b" },
+      incident: { id: "b", title: "Worse" },
+      maintenanceUntil: NOW + H,
     });
-    expect(stated.get("Web")).toBeUndefined();
-  });
-
-  it("marks a row an incident names without a state, when the incident has an impact", () => {
-    const stated = statedByName(
-      [
-        incident({ id: "a", monitors: ["API"] }),
-        incident({ id: "quiet", impact: "none", monitors: ["Web"] }),
-      ],
-      ["API", "Web"],
-      NOW,
-    );
-    expect(stated.get("API")).toMatchObject({
+    // "No change" leaves the row to its checks; the whole-page window covers it.
+    expect(stated.get("m2")).toMatchObject({
       impact: null,
-      incident: { id: "a" },
+      maintenanceUntil: NOW + H,
     });
-    expect(stated.get("Web")?.incident).toBeNull();
+    expect(stated.get("m3")?.maintenanceUntil).toBe(NOW + H);
   });
 
-  it("covers the named rows, or all of them, while a window is in progress", () => {
-    const window = incident({
-      kind: "maintenance",
-      impact: "none",
-      startedAt: NOW - HOUR,
-      endsAt: NOW + HOUR,
-    });
-    const all = statedByName([window], ["API", "Web"], NOW);
-    expect(all.get("Web")?.maintenanceUntil).toBe(NOW + HOUR);
-    const one = statedByName(
-      [{ ...window, monitors: ["API"] }],
-      ["API", "Web"],
-      NOW,
-    );
-    expect(one.get("Web")).toBeUndefined();
-    const ahead = statedByName(
-      [{ ...window, startedAt: NOW + 1 }],
-      ["API"],
-      NOW,
-    );
-    expect(ahead.size).toBe(0);
-  });
-});
-
-describe("what a row shows", () => {
-  const stated = (impact: "degraded" | "partial" | "major") => ({
-    impact,
-    since: NOW,
-    incident: { id: "i", title: "t" },
-    maintenanceUntil: null,
-  });
-
-  it("is the incident's state when that is worse than the checks", () => {
-    expect(shownState("up", stated("degraded"))).toBe("stated");
-    expect(shownState("slow", stated("degraded"))).toBe("checks");
-    expect(shownState("down", stated("major"))).toBe("checks");
-    expect(statusWithStated("up", stated("degraded"))).toBe("slow");
-    expect(statusWithStated("up", stated("partial"))).toBe("down");
-    expect(statusWithStated("down", stated("degraded"))).toBe("down");
-  });
-
-  it("is maintenance while a window covers it and nothing worse is said", () => {
+  it("shows the worse of the checks and the stated state, keeping the checks' words on a tie", () => {
+    const major = {
+      impact: "major",
+      since: NOW,
+      incident: null,
+      maintenanceUntil: null,
+    } as const;
+    const degraded = { ...major, impact: "degraded" } as const;
     const window = {
       impact: null,
       since: null,
       incident: null,
-      maintenanceUntil: NOW + HOUR,
+      maintenanceUntil: NOW + H,
     };
+    expect(shownState("up", major)).toBe("stated");
+    expect(shownState("down", major)).toBe("checks");
+    expect(shownState("slow", degraded)).toBe("checks");
+    expect(shownState("down", degraded)).toBe("checks");
     expect(shownState("down", window)).toBe("maintenance");
-    expect(shownState("up", undefined)).toBe("checks");
-  });
-});
-
-describe("components", () => {
-  it("are in the worse of the file's state and an open incident's", () => {
-    const major = {
-      impact: "major" as const,
-      since: NOW,
-      incident: null,
-      maintenanceUntil: null,
-    };
-    expect(componentState("operational", undefined)).toBe("operational");
-    expect(componentState("degraded", major)).toBe("major");
-    expect(componentState("major", { ...major, impact: "degraded" })).toBe(
-      "major",
+    // A milder incident state leaves a window's words in place.
+    expect(shownState("down", { ...degraded, maintenanceUntil: NOW + H })).toBe(
+      "maintenance",
     );
-    expect(
-      ["operational", "degraded", "partial", "major"].map((s) =>
-        componentStatus(s as "major"),
-      ),
-    ).toEqual(["up", "slow", "down", "down"]);
+    expect(shownState("up", undefined)).toBe("checks");
+    expect(statusWithStated("up", major)).toBe("down");
+    expect(statusWithStated("up", degraded)).toBe("slow");
+    expect(statusWithStated("up", window)).toBe("up");
   });
 });

@@ -10,7 +10,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseConfig, type AppConfig, type SiteConfig } from "../config";
+import { openDb } from "@/db";
+import { monitor as monitorTable, statusPage } from "@/db/schema";
+import { provisionedIds } from "../config-file/marks";
+import {
+  checkConfig,
+  type FileConfig,
+  type FilePage,
+} from "../config-file/schema";
+import { expandEnv, readYaml } from "../config-file/source";
+import { applyKuma } from "./apply";
 import {
   convertKuma,
   kumaTime,
@@ -73,6 +82,16 @@ function convert(path: string): ImportResult {
 
 function envOf(result: ImportResult): Record<string, string> {
   return Object.fromEntries(result.secrets.map((s) => [s.name, s.value]));
+}
+
+type AppConfig = FileConfig & { sites: FilePage[] };
+type SiteConfig = FilePage;
+
+function parseConfig(text: string, env: Record<string, string>): AppConfig {
+  const read = checkConfig(readYaml(expandEnv(text, env), "config.yaml"));
+  // What the importer writes is all known to the reader.
+  expect(read.warnings).toEqual([]);
+  return { ...read.config, sites: read.config.pages };
 }
 
 /** The configuration as the app reads it, with the secrets set. */
@@ -191,7 +210,6 @@ describe("a database from Uptime Kuma", () => {
           method: "POST",
           body: '{"ping": true}',
           keyword: "ok",
-          keywordMode: "present",
           headers: {
             "X-Api-Key": "secret-key-1",
             Accept: "application/json",
@@ -276,7 +294,7 @@ describe("a database from Uptime Kuma", () => {
           user: "alerts@example.com",
           from: "Kuma <alerts@example.com>",
         });
-        expect(config.alerts?.to).toEqual([]);
+        expect(config.alerts?.to).toBeUndefined();
         expect(site(config, "Example").alerts).toEqual({
           to: [
             { email: "ops@example.com" },
@@ -343,7 +361,8 @@ describe("a database from Uptime Kuma", () => {
             repeat: "weekly",
           },
         ]);
-        expect(site(config, "Example").timezone).toBe("UTC");
+        // Left out, which is UTC.
+        expect(site(config, "Example").timezone).toBeUndefined();
       });
     });
   }
@@ -357,11 +376,7 @@ describe("a database from Uptime Kuma", () => {
       warnDays: 21,
     });
     expect(example.components).toEqual([
-      expect.objectContaining({
-        name: "Mobile app",
-        group: "Infrastructure",
-        state: "operational",
-      }),
+      { name: "Mobile app", group: "Infrastructure" },
     ]);
     const other = site(config, "Other monitors");
     expect(monitor(other, "example.org domain").host).toBe("example.org");
@@ -530,7 +545,7 @@ describe("monitors", () => {
       "content-type": "text/plain",
     });
     expect(monitor(s, "Get").body).toBeUndefined();
-    expect(monitor(s, "Options").method).toBe("GET");
+    expect(monitor(s, "Options").method).toBeUndefined();
     expect(monitor(s, "Bad headers").headers).toBeUndefined();
     const notes = result.attention.join("\n");
     expect(notes).toContain('"Get": Kuma sent a body with GET');
@@ -610,8 +625,8 @@ describe("monitors", () => {
     });
     expect(config.sites[0].monitors.map((m) => m.name)).toEqual(["Fine"]);
     expect(result.skipped).toEqual([
-      'monitor "OAuth" (http, Status): it signs in with OAuth2 client credentials, which the standalone cannot do',
-      'monitor "Inverted" (http, Status): it is in upside down mode, which the standalone does not have',
+      'monitor "OAuth" (http, Status): it signs in with OAuth2 client credentials, which StatOSS cannot do',
+      'monitor "Inverted" (http, Status): it is in upside down mode, which StatOSS does not have',
       'monitor "Underscore" (port, Status): its host "my_db" is not a hostname this takes (letters, digits, dots and dashes)',
       'monitor "Dmarc" (dns, Status): its host "_dmarc.example.com" is not a hostname this takes (letters, digits, dots and dashes)',
       'monitor "Postgres" (postgres, Status): postgres monitors are not checked here; a tcp monitor on its port is the nearest',
@@ -1566,6 +1581,33 @@ describe("the YAML writer", () => {
     ).toBe(
       "# head\n\na: []  # none $ {YET}\n\nb:\n  # one\n  # two\n  # three\n  - c: 1\n    d: {}\n",
     );
+  });
+});
+
+describe("applyKuma", () => {
+  it("makes pages of the dashboard, and refuses to make them twice", async () => {
+    const open = openDb(":memory:");
+    const result = convert(fixtureDb("2.5"));
+    const warnings: string[] = [];
+    const mail = { ...process.env };
+    const made = await applyKuma(open, result, (m) => warnings.push(m), NOW);
+    expect(made.pages).toContain("Example");
+    expect(open.db.select().from(monitorTable).all()).toHaveLength(
+      made.monitors,
+    );
+    expect(warnings.join("\n")).toContain("SMTP_HOST=smtp.example.com");
+    // Nothing config.yaml would put away at the next start.
+    for (const kind of ["page", "monitor", "destination"] as const)
+      expect(provisionedIds(open.db, kind).size).toBe(0);
+    const pages = open.db.select().from(statusPage).all();
+    expect(pages.map((p) => p.isPrivate)).not.toContain(true);
+    // A heartbeat's token is one monitor's alone.
+    await expect(applyKuma(open, result, () => {}, NOW + 1)).rejects.toThrow(
+      "already the token",
+    );
+    expect(open.db.select().from(statusPage).all()).toEqual(pages);
+    process.env = mail;
+    open.sqlite.close();
   });
 });
 

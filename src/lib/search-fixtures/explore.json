@@ -1,0 +1,206 @@
+[
+  {
+    "q": "",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "level:error",
+    "read": {
+      "phrase": "",
+      "levels": ["error"],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "level:Warning",
+    "read": {
+      "phrase": "",
+      "levels": ["Warning"],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "level:\"heads-up\"",
+    "read": {
+      "phrase": "",
+      "levels": ["heads-up"],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "category:billing",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": ["billing"],
+      "fields": []
+    }
+  },
+  {
+    "q": "category:Billing",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": ["Billing"],
+      "fields": []
+    }
+  },
+  {
+    "q": "browser:Firefox",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": [],
+      "fields": [
+        {
+          "value": "Firefox",
+          "keysByApp": [[1, ["browser", "browser.name"]]],
+          "rawKey": "browser"
+        }
+      ]
+    }
+  },
+  {
+    "q": "route:/pay",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": [],
+      "fields": [
+        {
+          "value": "/pay",
+          "keysByApp": [
+            [1, ["route"]],
+            [2, ["route"]]
+          ],
+          "rawKey": "route"
+        }
+      ]
+    }
+  },
+  {
+    "q": "browser:\"Chrome 141\"",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": [],
+      "fields": [
+        {
+          "value": "Chrome 141",
+          "keysByApp": [[1, ["browser", "browser.name"]]],
+          "rawKey": "browser"
+        }
+      ]
+    }
+  },
+  {
+    "q": "nothing:here",
+    "read": {
+      "phrase": "nothing:here",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "boom",
+    "read": {
+      "phrase": "boom",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "level:error browser:Firefox",
+    "read": {
+      "phrase": "",
+      "levels": ["error"],
+      "categories": [],
+      "fields": [
+        {
+          "value": "Firefox",
+          "keysByApp": [[1, ["browser", "browser.name"]]],
+          "rawKey": "browser"
+        }
+      ]
+    }
+  },
+  {
+    "q": "slow browser:Firefox",
+    "read": {
+      "phrase": "slow",
+      "levels": [],
+      "categories": [],
+      "fields": [
+        {
+          "value": "Firefox",
+          "keysByApp": [[1, ["browser", "browser.name"]]],
+          "rawKey": "browser"
+        }
+      ]
+    }
+  },
+  {
+    "q": "http://x",
+    "read": {
+      "phrase": "http://x",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "12:30",
+    "read": {
+      "phrase": "12:30",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "error:",
+    "read": {
+      "phrase": "error:",
+      "levels": [],
+      "categories": [],
+      "fields": []
+    }
+  },
+  {
+    "q": "Category:bill route:/api/users/",
+    "read": {
+      "phrase": "",
+      "levels": [],
+      "categories": ["bill"],
+      "fields": [
+        {
+          "value": "/api/users/",
+          "keysByApp": [
+            [1, ["route"]],
+            [2, ["route"]]
+          ],
+          "rawKey": "route"
+        }
+      ]
+    }
+  },
+  {
+    "q": "slow query level:error",
+    "read": {
+      "phrase": "slow query",
+      "levels": ["error"],
+      "categories": [],
+      "fields": []
+    }
+  }
+]

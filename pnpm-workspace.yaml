@@ -1,7 +1,9 @@
 allowBuilds:
   better-sqlite3: true
+  esbuild: true
+  unrs-resolver: true
   sharp: false
-  unrs-resolver: false
+  "@prisma/client": false
 overrides:
   # GHSA-6j4f-fj2g-mc7p and the later brace-expansion advisories (30 Sep
   # 2026), reached only through eslint's minimatch.
@@ -10,21 +12,34 @@ overrides:
   # GHSA-68fv-2mgg-jv7q (6 Oct 2026), reached through postcss under next
   # and vite.
   "source-map-js@<1.2.2": "1.2.2"
-  # GHSA-587h-7wmj-h5pm and five more (24 Oct 2026), vite 8.2.0 to 8.2.3
-  # under vitest; dev only.
-  "vite@>=8.2.0 <8.2.4": "8.2.4"
+  # GHSA-wq5f-xc86-pv6w (7 Oct 2026), librsvg inside sharp, which next uses
+  # for images.
+  "sharp@<0.35.5": "0.35.5"
   # GHSA-ghv9-86vm-4v8m (1 Dec 2026), cross-spawn on Windows, reached
-  # through eslint and its plugins; dev only.
+  # through eslint and its plugins.
   "cross-spawn@>=7.0.0 <7.1.2": "7.1.2"
+  # GHSA-587h-7wmj-h5pm and five more (October 2026) and GHSA-p4f5-76q4-ffq7
+  # (December 2026; 8.2.5 never reached npm), vite under vitest's mocker;
+  # tests only, never in the image.
+  "vite@>=8.2.0 <8.2.6": "8.2.6"
 auditConfig:
   ignoreGhsas:
     # braces <=3.0.3, no fixed release (3 Oct 2026). Reached only through
     # eslint-config-next's fast-glob, which expands our own lint patterns;
     # not in the production dependencies or the image.
     - GHSA-vfj7-8cjw-p6xm
-    # picomatch <=4.0.7, no fixed release (19 Oct 2026, failing CI from 18
-    # Nov). Needs an attacker's glob pattern, such as +(*). Reached only
-    # through dev tooling (eslint-config-next's fast-glob and tinyglobby,
-    # vitest and vite); `pnpm why picomatch --prod` is empty and the image
-    # holds only Next's standalone output. Remove once picomatch ships a fix.
+    # minimatch >=7 <11.0.1 (30 Oct 2026), fixed only in 11, which drops
+    # makeRe, the AST class and options. Reached only through
+    # @typescript-eslint/typescript-estree 8.72.1 and older (minimatch
+    # ^10.2.2), which calls it only for parserOptions.allowDefaultProject
+    # (we set none) and at optimizationLevel 1, while the flaw needs 2 or
+    # more. Dev tooling, not in the image. Remove once typescript-estree
+    # takes minimatch 11 (typescript-eslint PR 13145).
+    - GHSA-g3hv-75wg-m249
+    # picomatch <=4.0.7, no fixed release (19 Oct 2026, failing CI from 17
+    # Nov). Needs an attacker's glob pattern, such as +(*). The npm copy is
+    # reached only through vite and tinyglobby under vitest, an optional
+    # peer of better-auth, and is not in the image; next's own compiled
+    # copy only reads the patterns in our config. Remove once picomatch
+    # ships a fix.
     - GHSA-fc5q-39xc-vjpf

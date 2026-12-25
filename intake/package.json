@@ -1,0 +1,9 @@
+{
+  "name": "statoss-intake",
+  "private": true,
+  "type": "module",
+  "description": "The error and log intake of StatOSS. Node runs the .ts files as they are; no dependencies.",
+  "engines": {
+    "node": ">=24"
+  }
+}

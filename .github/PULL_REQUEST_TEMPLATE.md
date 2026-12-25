@@ -8,6 +8,7 @@
 
 ## Checklist
 
-- [ ] `pnpm lint && pnpm format:check && pnpm test && pnpm build` pass
+- [ ] `pnpm format:check && pnpm audit --audit-level=high && pnpm lint && pnpm typecheck && pnpm test && pnpm build` pass
 - [ ] Tests cover the change, or the change is not testable
-- [ ] README or docs are updated if behaviour or configuration changed
+- [ ] A change of `src/db/schema.ts` comes with its migration in `drizzle/`
+- [ ] The README, the docs and `.env.example` are updated if behaviour or settings changed

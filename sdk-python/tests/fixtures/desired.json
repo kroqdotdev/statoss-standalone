@@ -1,0 +1,74 @@
+{
+  "levels": {
+    "payment-failed": {
+      "like": "error",
+      "label": "Payment failed",
+      "color": "crimson"
+    },
+    "slow-query": {
+      "like": "warning"
+    },
+    "audit.read": {
+      "like": "trace",
+      "severity": 3
+    },
+    "page_me": {
+      "severity": 22
+    },
+    "error": {
+      "label": "Error",
+      "color": "red"
+    },
+    "info": {
+      "like": "info"
+    }
+  },
+  "categories": {
+    "billing": {
+      "label": "Billing",
+      "color": "plum",
+      "owner": "ana@example.com"
+    },
+    "auth": {},
+    "legacy": {
+      "hidden": true
+    }
+  },
+  "fields": {
+    "route": {
+      "label": "Route",
+      "filterable": true
+    },
+    "duration_ms": {
+      "label": "Duration",
+      "type": "number",
+      "unit": "ms"
+    },
+    "Customer Tier": {
+      "type": "text",
+      "filterable": false
+    }
+  },
+  "rules": [
+    {
+      "subject": "logger",
+      "match": "is",
+      "value": "payments",
+      "category": "billing"
+    },
+    {
+      "subject": "tag",
+      "tagKey": "db",
+      "match": "starts",
+      "value": "pg",
+      "level": "slow-query"
+    },
+    {
+      "subject": "exception",
+      "match": "contains",
+      "value": "Timeout",
+      "level": "error",
+      "category": "auth"
+    }
+  ]
+}

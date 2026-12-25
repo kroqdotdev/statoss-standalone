@@ -1,74 +1,130 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_BUCKET, type Bucket } from "./queries";
-import { FLAT_STRIP, stripLayers } from "./strip-shapes";
+import type { Bucket } from "./queries";
+import {
+  CAP,
+  MIN_BAR,
+  MIN_MARK,
+  MINI_STRIP,
+  stripLayers,
+} from "./strip-shapes";
 
-const bucket = (ts: number, over: Partial<Bucket>): Bucket => ({
-  ts,
-  ...EMPTY_BUCKET,
-  ...over,
-});
+function bucket(i: number, over: Partial<Bucket>): Bucket {
+  return {
+    ts: i,
+    total: 10,
+    up: 10,
+    timeouts: 0,
+    latencyMs: 100,
+    maintenance: 0,
+    ...over,
+  } as Bucket;
+}
 
-describe("stripLayers", () => {
-  it("draws a bar and its cap for a bucket that passed, by its response time", () => {
+/** Reads a path of rectangles back into [x, y, w, h] each, to two decimals. */
+function rects(d: string): number[][] {
+  const out: number[][] = [];
+  const re = /([Mm])(-?[\d.]+) (-?[\d.]+)h(-?[\d.]+)v(-?[\d.]+)h(-?[\d.]+)z/g;
+  let x = 0;
+  let y = 0;
+  for (const m of d.matchAll(re)) {
+    const [dx, dy, w, h] = [m[2], m[3], m[4], m[5]].map(Number);
+    x = m[1] === "M" ? dx : x + dx;
+    y = m[1] === "M" ? dy : y + dy;
+    expect(Number(m[6])).toBeCloseTo(-w);
+    out.push([x, y, w, h].map((v) => Math.round(v * 100) / 100));
+  }
+  expect(d.replace(re, "")).toBe("");
+  return out;
+}
+
+describe("strip shapes", () => {
+  it("colours a bar slow when half its checks were, drawn under the line or not", () => {
     const layers = stripLayers(
-      [bucket(0, { total: 2, up: 2, latencyMs: 50 })],
+      [
+        bucket(0, { latencyMs: 300, slow: 5 }),
+        bucket(1, { latencyMs: 300, slow: 4 }),
+      ],
+      800,
+      500,
+      false,
+    );
+    expect(rects(layers.slowBars)).toEqual([[0.12, 62.5, 0.76, 37.5]]);
+    expect(rects(layers.bars)).toEqual([[1.12, 62.5, 0.76, 37.5]]);
+  });
+
+  it("draws bars, top edges and failure marks where the rectangles were", () => {
+    const layers = stripLayers(
+      [
+        bucket(0, { latencyMs: 200 }),
+        bucket(1, { latencyMs: 700 }),
+        bucket(2, { total: 0, up: 0, latencyMs: null, maintenance: 3 }),
+        bucket(3, { total: 10, up: 7, timeouts: 3, latencyMs: 100 }),
+        bucket(4, { total: 4, up: 0, timeouts: 1, latencyMs: null }),
+        bucket(5, { total: 0, up: 0, latencyMs: null }),
+      ],
+      800,
+      500,
+      true,
+    );
+    expect(rects(layers.bars)).toEqual([
+      [0.12, 75, 0.76, 25],
+      [3.12, 87.5, 0.76, 12.5],
+    ]);
+    expect(rects(layers.slowBars)).toEqual([[1.12, 12.5, 0.76, 87.5]]);
+    expect(rects(layers.caps)).toEqual([
+      [0.12, 75, 0.76, CAP],
+      [3.12, 87.5, 0.76, CAP],
+    ]);
+    expect(rects(layers.slowCaps)).toEqual([[1.12, 12.5, 0.76, CAP]]);
+    expect(rects(layers.maintenance)).toEqual([
+      [2.12, 100 - MIN_BAR * 2, 0.76, MIN_BAR * 2],
+    ]);
+    // Three timeouts of ten hang 30 down; a bucket with nothing up fills
+    // its column, in the failure colour since not all were timeouts.
+    expect(rects(layers.timeouts)).toEqual([[3.12, 0, 0.76, 30]]);
+    expect(rects(layers.fails)).toEqual([[4.12, 0, 0.76, 100]]);
+  });
+
+  it("keeps small readings visible and leaves the top edges off under location lines", () => {
+    const layers = stripLayers(
+      [
+        bucket(0, { latencyMs: 1 }),
+        bucket(1, { total: 1000, up: 999, timeouts: 1 }),
+      ],
+      1000,
+      null,
+      false,
+    );
+    expect(rects(layers.bars)[0]).toEqual([0.12, 100 - MIN_BAR, 0.76, MIN_BAR]);
+    expect(rects(layers.timeouts)).toEqual([[1.12, 0, 0.76, MIN_MARK]]);
+    expect(layers.caps).toBe("");
+  });
+
+  it("draws the dashboard's small strip with its own sizes and no maintenance stubs", () => {
+    const layers = stripLayers(
+      [
+        bucket(0, { latencyMs: null }),
+        bucket(1, { total: 100, up: 99, timeouts: 0 }),
+        bucket(2, { total: 0, up: 0, latencyMs: null, maintenance: 2 }),
+      ],
       100,
       null,
+      true,
+      MINI_STRIP,
     );
-    expect(layers.bars).toBe("M.12 50h.76v50h-.76z");
-    expect(layers.caps).toBe("M.12 50h.76v2.5h-.76z");
-    expect(layers.fails).toBe("");
+    expect(rects(layers.bars)[0]).toEqual([0.12, 88, 0.76, 12]);
+    expect(rects(layers.caps)[0]).toEqual([0.12, 88, 0.76, 4]);
+    expect(rects(layers.fails)).toEqual([[1.12, 0, 0.76, 14]]);
+    expect(layers.maintenance).toBe("");
   });
 
-  it("colours a bucket over the threshold slow, and hangs failures from the top", () => {
-    const layers = stripLayers(
-      [
-        bucket(0, { total: 10, up: 9, timeouts: 1, latencyMs: 900 }),
-        bucket(1, { total: 4, up: 0 }),
-        bucket(2, { total: 1440, up: 1439, latencyMs: 100 }),
-      ],
-      1000,
-      800,
-    );
-    expect(layers.slowBars).toContain("M.12 10");
-    // One timeout in ten: a tenth of the height, from the top rail.
-    expect(layers.timeouts).toBe("M.12 0h.76v10h-.76z");
-    // Nothing passed: the whole column. One failure in 1,440: still a mark.
-    expect(layers.fails).toBe("M1.12 0h.76v100h-.76zm1 0h.76v9h-.76z");
-  });
-
-  it("colours a bucket slow when half its checks were, though its median is under the line", () => {
-    const layers = stripLayers(
-      [
-        bucket(0, { total: 5, up: 5, slow: 3, latencyMs: 200 }),
-        bucket(1, { total: 5, up: 5, slow: 2, latencyMs: 200 }),
-      ],
-      1000,
-      300,
-    );
-    expect(layers.slowBars).toBe("M.12 80h.76v20h-.76z");
-    expect(layers.bars).toBe("M1.12 80h.76v20h-.76z");
-  });
-
-  it("marks a bucket of maintenance checks only, and leaves an empty one out", () => {
-    const layers = stripLayers(
-      [bucket(0, {}), bucket(1, { maintenance: 3 })],
-      1,
+  it("writes short numbers", () => {
+    const d = stripLayers(
+      [bucket(0, { latencyMs: 333 })],
+      999,
       null,
-    );
-    expect(layers.maintenance).toBe("M1.12 92h.76v8h-.76z");
-    expect(layers.bars).toBe("");
-  });
-
-  it("draws checks without a response time at one height", () => {
-    const layers = stripLayers(
-      [bucket(0, { total: 1, up: 1 }), bucket(1, { total: 1, up: 1, slow: 1 })],
-      1,
-      null,
-      FLAT_STRIP,
-    );
-    expect(layers.bars).toBe("M.12 45h.76v55h-.76z");
-    // A component's degraded spell: slow without a response time.
-    expect(layers.slowBars).toBe("M1.12 45h.76v55h-.76z");
+      false,
+    ).bars;
+    expect(d).toBe("M.12 66.67h.76v33.33h-.76z");
   });
 });

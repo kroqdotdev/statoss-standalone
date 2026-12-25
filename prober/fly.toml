@@ -1,0 +1,29 @@
+# A StatOSS prober on Fly.io. Copy this file, set `app` to a name of your
+# own (app names are shared by everyone on Fly.io), and from its folder:
+#
+#   fly apps create <app>
+#   fly secrets set STATOSS_URL=https://status.example.com PROBER_SECRET=<secret>
+#   fly deploy --ha=false
+#
+# The secret is on the Probers screen of your server. Add a place with
+#
+#   fly scale count 1 --region <code>
+#
+# where <code> is one of `fly platform regions`. Each machine is filed
+# under its region code, and the server knows each code's region and place,
+# so nothing else needs setting. The Probers screen can also start and stop
+# them for you, with FLY_API_TOKEN set on the server.
+app = "my-statoss-probers"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/kroqdotdev/statoss-prober:latest"
+
+# Nothing listens, so there is no service section.
+[[restart]]
+  policy = "always"
+
+# The smallest machine is plenty: a prober waits on the network.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

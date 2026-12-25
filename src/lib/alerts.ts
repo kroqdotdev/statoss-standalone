@@ -1,85 +1,277 @@
+import { setting } from "./settings";
+import { fetchPublic } from "./public-fetch";
+import { refusedForGood, targetOf } from "./deliveries";
+import { MailOffError } from "./mail-off";
 import { createHmac } from "node:crypto";
-import nodemailer from "nodemailer";
-import type { ComponentState, Destination, SmtpConfig } from "./config";
-import { formatCount, formatDuration, formatUtcStamp } from "./format";
-
-export { formatDuration };
+import { renderEmail } from "./emails/layout";
+import { env } from "./env";
+import {
+  formatCount,
+  formatDuration,
+  formatMailMoment,
+  joinPlaces,
+} from "./format";
+import { alertsFrom, sendMail, type SendMail } from "./mail";
+import { recordAlert } from "./metrics";
+import { teamsMessage } from "./ms-teams";
 
 export type AlertKind =
-  "went-down" | "recovered" | "went-slow" | "back-to-normal" | "still-down";
+  | "went-down"
+  /** Still down, but from other regions than the last alert said. */
+  | "down-changed"
+  | "recovered"
+  | "went-slow"
+  | "back-to-normal"
+  | "still-down"
+  | "test"
+  /** An open incident with no update for an hour; `monitor` is its title. */
+  | "quiet-incident"
+  /** A component that follows a vendor moved with the vendor's page. */
+  | "vendor-changed"
+  /** On-call: an alert from a source opened. */
+  | "alert-triggered"
+  /** On-call: a source's alert is still open and nobody has acknowledged it. */
+  | "alert-repeat"
+  /** On-call: a source's alert was resolved. */
+  | "alert-resolved"
+  /** On-call: an alert paged to one person, by an escalation policy. */
+  | "alert-page"
+  /** On-call: alerts held back in a flood, summed up. */
+  | "alert-summary";
+
+/** On-call: what an alert from a source says, for the alert kinds. */
+export interface AlertFacts {
+  number: number;
+  severity: "critical" | "error" | "warning" | "info";
+  summary: string;
+  /** The source's name: "Grafana prod". */
+  source: string;
+  /** What the sender says is affected. */
+  affected: string | null;
+  /** A few lines of the sender's details. */
+  detail: string[];
+  openedAt: number;
+  /** alert-resolved: who resolved it. */
+  resolvedBy?: string | null;
+}
 
 export interface AlertEvent {
   kind: AlertKind;
-  site: string;
+  page: string;
   monitor: string;
   url: string;
   /** Where the public page lives, so the message can link to it. */
   pageUrl: string;
+  /**
+   * What that link is called: "Status page", or "On-call" for a project's
+   * on-call, which has no public page and links to On-call instead.
+   */
+  pageLabel?: string;
+  /** Where the owner deals with it: the page in the dashboard. Email's button goes here. */
+  dashboardUrl?: string;
+  /** went-down: the places whose checks saw it fail, as visitors know them. */
+  seenFrom?: string[];
+  /**
+   * While down: the regions it is down from, by name, and whether that is
+   * every region it is checked from. The regions that get through beside.
+   */
+  regions?: string[];
+  everywhere?: boolean;
+  regionsUp?: string[];
+  /** quiet-incident: the incident, so a retry can tell whether it still holds. */
+  incidentId?: string;
+  /**
+   * vendor-changed: what the vendor's page says now. `part` is the vendor's
+   * component the owner's follows, or null for the whole page.
+   */
+  vendor?: {
+    name: string;
+    part: string | null;
+    state: "up" | "slow" | "down";
+    incidents: Array<{ name: string; url: string }>;
+  };
   error?: string | null;
   /** When the outage began, for recoveries and repeat notices. */
   downSince?: number;
   /** The response time that tripped the slow threshold, and the threshold. */
   latencyMs?: number | null;
   thresholdMs?: number | null;
-  /** went-down: the time of the first failed check of the outage. */
-  failingSince?: number | null;
-  /** went-down: the monitor was slow until now, and its slow alert is still open on a pager. */
-  wasSlow?: boolean;
-  /** When the state the alert is about began, so a late retry can tell it is still that one. */
-  stateSince?: number;
+  /** Ties trigger and resolve together on PagerDuty and Opsgenie. */
+  monitorId?: string;
+  /** test: sent from a page's Alerts tab, or from the account's list of destinations. */
+  origin?: "page" | "account";
+  /**
+   * On-call: the alert this is about. Ties trigger and resolve together on
+   * PagerDuty, Opsgenie and Pushover for a source's alerts, and lets a
+   * retry tell whether it still holds.
+   */
+  alertId?: string;
+  /** On-call: the alert kinds' own facts. */
+  alert?: AlertFacts;
+  /**
+   * On-call: where acknowledging and resolving happen by email. Signed and
+   * good for a week; each opens a page that asks before it acts.
+   */
+  actions?: { acknowledge: string; resolve: string };
+  /** On-call: where Pushover reports that someone acknowledged an emergency. */
+  pushoverCallback?: string;
+  /** alert-page: whose way it went to, so a retry goes to the same one. */
+  person?: { userId: string; method: string };
+  /** alert-page: the policy and the level that paged them, from 1. */
+  paging?: { policy: string; level: number; levels: number } | null;
+  /**
+   * alert-summary: how many alerts, the first few as lines, and the first
+   * alert's id, whose source says where the summary goes.
+   */
+  digest?: {
+    count: number;
+    items: string[];
+    alertId?: string;
+    /** The alert rule the alerts came from, when a rule made them. */
+    rule?: string;
+  };
+  /**
+   * alert-repeat: put back to triggered because an acknowledgement or a
+   * snooze ran out, rather than never acknowledged.
+   */
+  reopened?: "acknowledgement" | "snooze";
+  /** alert-summary: the people it went to, each through which way. */
+  people?: Array<{ userId: string; method: string }>;
   now: number;
 }
 
-export interface Mail {
-  from: string;
-  to: string;
-  subject: string;
-  text: string;
+/** What a message calls its link to the page: see `pageLabel`. */
+function linkLabel(event: Pick<AlertEvent, "pageLabel">): string {
+  return event.pageLabel ?? "Status page";
 }
 
-export type SendMail = (mail: Mail) => Promise<unknown>;
+/**
+ * One place an alert goes: the account's address or a destination the
+ * page ticked. The id names it in the delivery record, so a retry goes
+ * back to the same one.
+ */
+export type AlertDestination = {
+  id: string;
+  /** How the dashboard names it, when that is not the address itself. */
+  name?: string;
+} & (
+  | { kind: "email"; to: string }
+  /**
+   * `interactive`: a channel connected through StatOSS's own Slack app,
+   * whose button presses come back to it.
+   */
+  | {
+      kind: "slack";
+      url: string;
+      interactive?: boolean;
+      /** "TEAM:CHANNEL", when the channel was connected through the app. */
+      channelKey?: string;
+    }
+  | { kind: "discord"; url: string }
+  | { kind: "webhook"; url: string; secret: string }
+  | { kind: "pagerduty"; key: string }
+  | { kind: "opsgenie"; key: string; eu: boolean }
+  | { kind: "ntfy"; url: string; token: string | null }
+  /** Through the owner's own bot: its token, and the chat it posts in. */
+  | { kind: "telegram"; chatId: string; token: string }
+  /** `user` is the user or group key, `token` the owner's application's. */
+  | { kind: "pushover"; user: string; token: string; emergency: boolean }
+  /** A Teams workflow's address. */
+  | { kind: "teams"; url: string }
+);
+
+/** "Europe", "Europe and Asia", "Europe, Asia and Oceania". */
+function joinWords(items: string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** Past this many new alerts from senders in an hour, a team's are summed up. */
+export const FLOOD_PER_HOUR = 60;
+
+/**
+ * Past this many alerts an alert rule (issue or log) paged one by one in an
+ * hour, the rule's further alerts are summed up whatever their severity.
+ * Rules open errors and criticals, which are never held for a sender, and
+ * one noisy first pull can open hundreds of them at once.
+ */
+export const RULE_PER_HOUR = 20;
+
+const SEVERITY_WORDS: Record<AlertFacts["severity"], string> = {
+  critical: "Critical",
+  error: "Error",
+  warning: "Warning",
+  info: "Info",
+};
 
 /** The words of an alert, shared by every channel. */
 export function describeAlert(event: AlertEvent): {
   subject: string;
   lines: string[];
 } {
-  const time = `Time: ${formatUtcStamp(event.now)}`;
-  const where = `${event.monitor} (${event.url})`;
+  const time = `Time: ${formatMailMoment(event.now)}`;
+  const where = event.url ? `${event.monitor} (${event.url})` : event.monitor;
   const downFor =
     event.downSince !== undefined
       ? formatDuration(event.now - event.downSince)
       : "unknown";
+  // "down from North America", when it is down from some regions only.
+  const partial =
+    event.regions && event.regions.length > 0 && !event.everywhere
+      ? ` from ${joinWords(event.regions)}`
+      : "";
+  const getThrough =
+    partial && event.regionsUp && event.regionsUp.length > 0
+      ? [
+          `${joinWords(event.regionsUp)} ${event.regionsUp.length === 1 ? "gets" : "get"} through.`,
+        ]
+      : [];
   switch (event.kind) {
-    case "went-down":
+    case "went-down": {
+      // "Aarhus, Denmark" reads as Aarhus in a sentence.
+      const places = [
+        ...new Set((event.seenFrom ?? []).map((p) => p.split(",")[0].trim())),
+      ].filter((p) => p !== "");
       return {
-        subject: `${event.site}: ${event.monitor} is down`,
+        subject: `${event.page}: ${event.monitor} is down${partial}`,
         lines: [
-          `${where} is failing.`,
+          `${where} is failing${partial}.`,
+          ...getThrough,
           `Error: ${event.error ?? "unknown"}`,
-          ...(event.failingSince
-            ? [`Failing since: ${formatUtcStamp(event.failingSince)}`]
-            : []),
-          time,
+          `Down since ${formatMailMoment(event.downSince ?? event.now)}${
+            places.length > 0 ? `, seen from ${joinPlaces(places)}` : ""
+          }.`,
+        ],
+      };
+    }
+    case "down-changed":
+      return {
+        subject: `${event.page}: ${event.monitor} is down${partial || (event.everywhere ? " everywhere" : "")}`,
+        lines: [
+          `${where} is failing${partial || (event.everywhere ? " from every region" : "")} now.`,
+          ...getThrough,
+          `Error: ${event.error ?? "unknown"}`,
+          `Down since ${formatMailMoment(event.downSince ?? event.now)}.`,
         ],
       };
     case "still-down":
       return {
-        subject: `${event.site}: ${event.monitor} is still down`,
+        subject: `${event.page}: ${event.monitor} is still down${partial}`,
         lines: [
-          `${where} has been down for ${downFor}.`,
+          `${where} has been down${partial} for ${downFor}.`,
+          ...getThrough,
           `Error: ${event.error ?? "unknown"}`,
           time,
         ],
       };
     case "recovered":
       return {
-        subject: `${event.site}: ${event.monitor} recovered`,
+        subject: `${event.page}: ${event.monitor} recovered`,
         lines: [`${where} is back up.`, `Downtime: ${downFor}`, time],
       };
     case "went-slow":
       return {
-        subject: `${event.site}: ${event.monitor} is slow`,
+        subject: `${event.page}: ${event.monitor} is slow`,
         lines: [
           `${where} is responding, but slowly.`,
           `Response time: ${formatCount(event.latencyMs ?? 0)} ms, over the ${formatCount(event.thresholdMs ?? 0)} ms threshold`,
@@ -88,34 +280,254 @@ export function describeAlert(event: AlertEvent): {
       };
     case "back-to-normal":
       return {
-        subject: `${event.site}: ${event.monitor} is back to normal speed`,
+        subject: `${event.page}: ${event.monitor} is back to normal speed`,
         lines: [
           `${where} is responding at normal speed again.`,
           `Slow for: ${downFor}`,
           time,
         ],
       };
+    case "quiet-incident": {
+      const quietFor = formatDuration(
+        event.now - (event.downSince ?? event.now),
+      );
+      return {
+        subject: `${event.page}: no update on ${event.monitor} for ${quietFor}`,
+        lines: [
+          `${event.monitor} is open on ${event.page}. Its last update was posted ${formatMailMoment(event.downSince ?? event.now)}, ${quietFor} ago.`,
+        ],
+      };
+    }
+    case "vendor-changed": {
+      const v = event.vendor;
+      const what = v?.part ? `${v.name} ${v.part}` : (v?.name ?? event.monitor);
+      const said =
+        v?.state === "down"
+          ? "reports an outage"
+          : v?.state === "slow"
+            ? "reports trouble"
+            : "reports it working again";
+      const incidents = (v?.incidents ?? [])
+        .slice(0, 3)
+        .map((i) => `${i.name}: ${i.url}`);
+      return {
+        subject: `${event.page}: ${what} ${said}`,
+        lines: [
+          v?.state === "up" && event.downSince !== undefined
+            ? `${what} ${said}, after ${downFor}. ${event.monitor} on ${event.page} shows it.`
+            : `${what} ${said}. ${event.monitor} on ${event.page} shows it.`,
+          ...incidents,
+          time,
+        ],
+      };
+    }
+    case "alert-summary": {
+      const d = event.digest ?? { count: 0, items: [] };
+      const alerts = d.count === 1 ? "alert" : "alerts";
+      return {
+        subject: `${event.page}: ${formatCount(d.count)} more ${alerts}`,
+        lines: [
+          d.rule
+            ? `${formatCount(d.count)} open ${alerts} from ${d.rule}, held because more came in within an hour than go out one by one.`
+            : `${formatCount(d.count)} open ${alerts}, held while more than ${FLOOD_PER_HOUR} came in within an hour.`,
+          ...d.items.slice(0, 10),
+          ...(d.count > 10 ? [`And ${formatCount(d.count - 10)} more.`] : []),
+          time,
+        ],
+      };
+    }
+    case "alert-triggered":
+    case "alert-page":
+    case "alert-repeat":
+    case "alert-resolved": {
+      const a = event.alert;
+      const summary = a?.summary ?? event.monitor;
+      const tag = `#${a?.number ?? "?"}`;
+      const from = a ? ` from ${a.source}` : "";
+      const openFor = formatDuration(event.now - (a?.openedAt ?? event.now));
+      const affected = a?.affected ? [`Affected: ${a.affected}`] : [];
+      if (event.kind === "alert-resolved")
+        return {
+          subject: `${event.page}: resolved: ${summary}`,
+          lines: [
+            `Alert ${tag}${from} was resolved${a?.resolvedBy ? ` by ${a.resolvedBy}` : ""} after ${openFor}.`,
+            ...affected,
+            time,
+          ],
+        };
+      if (event.kind === "alert-repeat" && event.reopened)
+        return {
+          subject: `${event.page}: still open: ${summary}`,
+          lines: [
+            `Alert ${tag}${from} is still open after ${openFor}. Its ${event.reopened} ran out.`,
+            ...affected,
+            ...(a?.detail ?? []),
+            time,
+          ],
+        };
+      if (event.kind === "alert-repeat")
+        return {
+          subject: `${event.page}: not acknowledged: ${summary}`,
+          lines: [
+            `Alert ${tag}${from} has been open for ${openFor} and nobody has acknowledged it.`,
+            ...affected,
+            ...(a?.detail ?? []),
+            time,
+          ],
+        };
+      const paged = event.paging
+        ? [
+            `Paged through ${event.paging.policy}, level ${event.paging.level} of ${event.paging.levels}.`,
+          ]
+        : [];
+      return {
+        subject: `${event.page}: ${summary}`,
+        lines: [
+          `${SEVERITY_WORDS[a?.severity ?? "critical"]} alert ${tag}${from}.`,
+          ...paged,
+          ...affected,
+          ...(a?.detail ?? []),
+          `Opened ${formatMailMoment(a?.openedAt ?? event.now)}.`,
+        ],
+      };
+    }
+    case "test":
+      return event.origin === "account"
+        ? {
+            subject: `${setting("appName")}: test alert`,
+            lines: [
+              `Sent from Settings, Destinations in ${setting("appName")}. Alerts for the pages that pick this destination reach it.`,
+              time,
+            ],
+          }
+        : {
+            subject: `${event.page}: test alert`,
+            lines: [
+              `Sent from Settings, Notifications on ${event.page}. Alerts for this page reach this channel.`,
+              time,
+            ],
+          };
   }
+}
+
+/**
+ * What an alert's email is made of: the heading and paragraphs, the one
+ * button and the plain links under it. The front page draws the same
+ * parts, so the email it shows is the email that is sent.
+ */
+export function alertEmailParts(
+  event: AlertEvent,
+): Parameters<typeof renderEmail>[0] {
+  const { subject, lines } = describeAlert(event);
+  // An open alert is acknowledged from the mail itself; resolving and the
+  // dashboard are the links under it.
+  if (
+    event.actions &&
+    event.kind !== "alert-resolved" &&
+    event.kind !== "recovered"
+  )
+    return {
+      heading: subject,
+      paragraphs: lines,
+      action: { label: "Acknowledge", url: event.actions.acknowledge },
+      links: [
+        { label: "Resolve", url: event.actions.resolve },
+        ...(event.dashboardUrl
+          ? [{ label: "Open in the dashboard", url: event.dashboardUrl }]
+          : []),
+      ],
+    };
+  return {
+    heading: subject,
+    paragraphs: lines,
+    // The owner acts in the dashboard; an alert from before it was
+    // named (a queued retry) still has the public page.
+    action: event.dashboardUrl
+      ? {
+          label:
+            event.kind === "quiet-incident"
+              ? "Post an update"
+              : "Open in the dashboard",
+          url: event.dashboardUrl,
+        }
+      : {
+          label: event.pageLabel
+            ? `Open ${event.pageLabel}`
+            : "Open the status page",
+          url: event.pageUrl,
+        },
+  };
 }
 
 export function buildAlertEmail(event: AlertEvent): {
   subject: string;
   text: string;
+  html: string;
 } {
-  const { subject, lines } = describeAlert(event);
-  return {
-    subject,
-    text: `${lines.join("\n")}\n\nStatus page: ${event.pageUrl}\n`,
-  };
+  const parts = alertEmailParts(event);
+  return { subject: parts.heading, ...renderEmail(parts) };
 }
 
-/** Slack's incoming webhooks take a text field with mrkdwn. */
-export function slackPayload(event: AlertEvent): { text: string } {
+/** The token at the end of an action link, which a Slack button carries. */
+function actToken(link: string): string {
+  return link.slice(link.lastIndexOf("/") + 1);
+}
+
+/**
+ * Slack's incoming webhooks take a text field with mrkdwn. Into a channel
+ * connected through StatOSS's own app, an open alert also carries
+ * Acknowledge and Resolve buttons, whose presses come back to
+ * /api/slack/interact; anywhere else Slack would send them to another app.
+ */
+export function slackPayload(
+  event: AlertEvent,
+  interactive = false,
+): { text: string; blocks?: unknown[] } {
   const { subject, lines } = describeAlert(event);
+  const text = [
+    `*${subject}*`,
+    ...lines,
+    `<${event.pageUrl}|${linkLabel(event)}>`,
+  ].join("\n");
+  if (!interactive || !event.actions) return { text };
   return {
-    text: [`*${subject}*`, ...lines, `<${event.pageUrl}|Status page>`].join(
-      "\n",
-    ),
+    text,
+    blocks: [
+      {
+        type: "section",
+        block_id: "statoss-alert",
+        text: {
+          type: "mrkdwn",
+          // Cut before the link, which a cut through it would break.
+          text: `${[`*${subject}*`, ...lines].join("\n").slice(0, 2800)}\n<${event.pageUrl}|${linkLabel(event)}>`,
+        },
+      },
+      {
+        type: "actions",
+        block_id: "statoss-actions",
+        elements: [
+          {
+            type: "button",
+            action_id: "acknowledge",
+            style: "primary",
+            text: { type: "plain_text", text: "Acknowledge" },
+            value: actToken(event.actions.acknowledge),
+          },
+          {
+            type: "button",
+            action_id: "resolve",
+            text: { type: "plain_text", text: "Resolve" },
+            value: actToken(event.actions.resolve),
+          },
+          {
+            type: "button",
+            action_id: "open",
+            text: { type: "plain_text", text: `Open in ${setting("appName")}` },
+            url: event.dashboardUrl,
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -123,29 +535,47 @@ export function slackPayload(event: AlertEvent): { text: string } {
 export function discordPayload(event: AlertEvent): { content: string } {
   const { subject, lines } = describeAlert(event);
   return {
-    content: [`**${subject}**`, ...lines, `Status page: ${event.pageUrl}`].join(
-      "\n",
-    ),
+    content: [
+      `**${subject}**`,
+      ...lines,
+      `${linkLabel(event)}: ${event.pageUrl}`,
+    ].join("\n"),
   };
 }
 
 /**
- * The generic webhook body: one flat object, stable field names.
- * `checkpoint` repeats `monitor` under its name before 0.2.
+ * The generic webhook body: one flat object, stable field names. The
+ * monitor's name also goes out as checkpoint, the field's name before
+ * 14 Sep 2026, so receivers written then keep working.
  */
 export function webhookPayload(event: AlertEvent): Record<string, unknown> {
   return {
     event: event.kind,
-    site: event.site,
+    page: event.page,
     monitor: event.monitor,
     checkpoint: event.monitor,
     url: event.url,
     pageUrl: event.pageUrl,
     error: event.error ?? null,
     downSince: event.downSince ?? null,
-    failingSince: event.failingSince ?? null,
     latencyMs: event.latencyMs ?? null,
     thresholdMs: event.thresholdMs ?? null,
+    // The regions it is down from, and whether that is all of them; null
+    // when the event is not about an outage.
+    regions: event.regions ?? null,
+    everywhere: event.regions ? (event.everywhere ?? false) : null,
+    ...(event.alert && event.alertId
+      ? {
+          alert: {
+            id: event.alertId,
+            number: event.alert.number,
+            severity: event.alert.severity,
+            summary: event.alert.summary,
+            source: event.alert.source,
+            affected: event.alert.affected,
+          },
+        }
+      : {}),
     at: event.now,
   };
 }
@@ -155,295 +585,68 @@ export function signWebhook(secret: string, body: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
-// ---------------------------------------------------------------------------
-// Notices: what a person wrote, as opposed to what a check found. An update
-// on an incident file, and a maintenance window planned, starting and over.
-
-export type NoticeKind =
-  | "incident-update"
-  | "maintenance-scheduled"
-  | "maintenance-started"
-  | "maintenance-ended";
-
-export interface NoticeEvent {
-  kind: NoticeKind;
-  site: string;
-  pageUrl: string;
-  /** The incident's or window's id and title. */
-  id: string;
-  title: string;
-  /** incident-update: the update's status word, "Investigating". */
-  status?: string;
-  /** The update's text, or the window's notes. */
-  body?: string;
-  /** The monitors it names. Empty means the whole site. */
-  monitors: string[];
-  /** Maintenance: the window. */
-  start?: number;
-  end?: number;
-  /** The update's own time, or when the window reached this stage. */
-  at: number;
-  now: number;
+export interface AlertDeps {
+  send: SendMail;
+  fetch: typeof fetch;
 }
 
-export function describeNotice(event: NoticeEvent): {
-  subject: string;
-  lines: string[];
-} {
-  const scope =
-    event.monitors.length > 0 ? [`Affects: ${event.monitors.join(", ")}`] : [];
-  const window =
-    event.start !== undefined && event.end !== undefined
-      ? [
-          `Window: ${formatUtcStamp(event.start)} to ${formatUtcStamp(event.end)}`,
-        ]
-      : [];
-  const body = event.body ? [event.body] : [];
-  switch (event.kind) {
-    case "incident-update":
-      return {
-        subject: `${event.site}: ${event.title} (${event.status ?? "Update"})`,
-        lines: [...body, ...scope, `Time: ${formatUtcStamp(event.at)}`],
-      };
-    case "maintenance-scheduled":
-      return {
-        subject: `${event.site}: maintenance planned, ${event.title}`,
-        lines: [...window, ...body, ...scope],
-      };
-    case "maintenance-started":
-      return {
-        subject: `${event.site}: maintenance started, ${event.title}`,
-        lines: [...window, ...body, ...scope],
-      };
-    case "maintenance-ended":
-      return {
-        subject: `${event.site}: maintenance is over, ${event.title}`,
-        lines: [...window, ...scope],
-      };
-  }
+export type ChannelName = AlertDestination["kind"];
+
+/** Whether an event opens a problem, closes one, or is neither. */
+function lifecycle(kind: AlertKind): "trigger" | "resolve" | "test" {
+  if (kind === "test") return "test";
+  return kind === "recovered" ||
+    kind === "back-to-normal" ||
+    kind === "alert-resolved"
+    ? "resolve"
+    : "trigger";
 }
 
-export function noticeWebhookPayload(
-  event: NoticeEvent,
-): Record<string, unknown> {
-  return {
-    event: event.kind,
-    site: event.site,
-    id: event.id,
-    title: event.title,
-    status: event.status ?? null,
-    body: event.body ?? null,
-    monitors: event.monitors,
-    start: event.start ?? null,
-    end: event.end ?? null,
-    pageUrl: event.pageUrl,
-    at: event.at,
-  };
+/** Whether an event is about an alert from a source rather than a monitor. */
+function isSourceAlert(event: AlertEvent): boolean {
+  return (
+    event.kind === "alert-triggered" ||
+    event.kind === "alert-page" ||
+    event.kind === "alert-repeat" ||
+    event.kind === "alert-resolved"
+  );
 }
 
-// ---------------------------------------------------------------------------
-// Vendors: a component that follows a vendor's status page moved with it.
-
-export type VendorKind = "vendor-changed";
-
-export interface VendorEvent {
-  kind: VendorKind;
-  site: string;
-  /** The component on the page that follows the vendor. */
-  component: string;
-  pageUrl: string;
-  vendor: {
-    /** What the vendor is called. */
-    name: string;
-    /** The vendor's page. */
-    url: string;
-    /** The part of it the component follows, or null for the whole page. */
-    part: string | null;
-    /** What the vendor says now. */
-    state: ComponentState;
-    /** Its open incidents. */
-    incidents: Array<{ name: string; url: string }>;
-  };
-  /** When the state it left began. */
-  since: number;
-  /** When this state began, so a late retry can tell it is still this one. */
-  stateSince: number;
-  now: number;
-}
-
-export function describeVendor(event: VendorEvent): {
-  subject: string;
-  lines: string[];
-} {
-  const v = event.vendor;
-  const what = v.part ? `${v.name} ${v.part}` : v.name;
-  const said =
-    v.state === "major"
-      ? "reports an outage"
-      : v.state === "operational"
-        ? "reports it working again"
-        : "reports trouble";
-  const shows = `${event.component} on ${event.site} shows it.`;
-  return {
-    subject: `${event.site}: ${what} ${said}`,
-    lines: [
-      v.state === "operational"
-        ? `${what} ${said}, after ${formatDuration(event.now - event.since)}. ${shows}`
-        : `${what} ${said}. ${shows}`,
-      ...v.incidents.slice(0, 3).map((i) => `${i.name}: ${i.url}`),
-      `Time: ${formatUtcStamp(event.now)}`,
-    ],
-  };
-}
-
-// ---------------------------------------------------------------------------
-// One message, whatever it is about, in the shape every channel can send.
-
-export interface Message {
-  /** The X-StatOSS-Event header and the webhook's `event`. */
-  event: string;
-  subject: string;
-  lines: string[];
-  pageUrl: string;
-  /** The webhook's body, or null for a message no webhook gets. */
-  webhook: Record<string, unknown> | null;
-  ntfy: { priority: string; tags: string };
-  /**
-   * Pushover's priority: 1 for a monitor that is down, which sounds through
-   * quiet hours, and 0 for the rest. `emergency` marks the alert that a
-   * destination with emergency: true gets at 2, repeated until someone
-   * acknowledges it.
-   */
-  pushover: { priority: 0 | 1; emergency: boolean };
-  /**
-   * What PagerDuty and Opsgenie do with it: open an alert, close the one
-   * opened under the same key, or nothing. Notices page nobody.
-   */
-  pager: {
-    action: "trigger" | "resolve";
-    key: string;
-    /** Other alerts this one closes first, by key. */
-    closes?: string[];
-    severity: "critical" | "warning";
-    source: string;
-    component: string;
-    group: string;
-    at: number;
-  } | null;
-}
-
-const NTFY: Record<
-  AlertKind | NoticeKind | VendorKind,
-  { priority: string; tags: string }
-> = {
-  "went-down": { priority: "5", tags: "rotating_light" },
-  "still-down": { priority: "4", tags: "rotating_light" },
-  "went-slow": { priority: "4", tags: "turtle" },
-  recovered: { priority: "3", tags: "white_check_mark" },
-  "back-to-normal": { priority: "3", tags: "white_check_mark" },
-  "incident-update": { priority: "3", tags: "memo" },
-  "maintenance-scheduled": { priority: "2", tags: "wrench" },
-  "maintenance-started": { priority: "3", tags: "wrench" },
-  "maintenance-ended": { priority: "2", tags: "white_check_mark" },
-  "vendor-changed": { priority: "3", tags: "cloud" },
-};
-
-const QUIET = { priority: 0, emergency: false } as const;
-
-/** A monitor going down is urgent; its repeat notice too, but it pages once. */
-function pushoverOf(kind: AlertKind): Message["pushover"] {
-  if (kind === "went-down") return { priority: 1, emergency: true };
-  if (kind === "still-down") return { priority: 1, emergency: false };
-  return QUIET;
-}
-
-export function alertMessage(event: AlertEvent): Message {
-  const { subject, lines } = describeAlert(event);
-  // Down and slow are two alerts on a pager, each closed by its own end;
-  // a monitor that goes down from slow closes its slow alert on the way,
-  // since no "back to normal" will come for it.
-  const slowness =
-    event.kind === "went-slow" || event.kind === "back-to-normal";
-  const key = `statoss:${event.site}:${event.monitor}`;
-  return {
-    event: event.kind,
-    subject,
-    lines,
-    pageUrl: event.pageUrl,
-    webhook: webhookPayload(event),
-    ntfy: NTFY[event.kind],
-    pushover: pushoverOf(event.kind),
-    pager: {
-      action:
-        event.kind === "recovered" || event.kind === "back-to-normal"
-          ? "resolve"
-          : "trigger",
-      key: slowness ? `${key}:slow` : key,
-      ...(event.kind === "went-down" && event.wasSlow
-        ? { closes: [`${key}:slow`] }
-        : {}),
-      severity: slowness ? "warning" : "critical",
-      source: event.url || event.site,
-      component: event.monitor,
-      group: event.site,
-      at: event.now,
-    },
-  };
-}
-
-export function noticeMessage(event: NoticeEvent): Message {
-  const { subject, lines } = describeNotice(event);
-  return {
-    event: event.kind,
-    subject,
-    lines,
-    pageUrl: event.pageUrl,
-    webhook: noticeWebhookPayload(event),
-    ntfy: NTFY[event.kind],
-    pushover: QUIET,
-    pager: null,
-  };
-}
-
-/**
- * A vendor's change goes to the channels a person reads: email, Slack,
- * Discord, ntfy, Telegram, Pushover and Teams. A pager or a webhook is for
- * your own outages.
- */
-export function vendorMessage(event: VendorEvent): Message {
-  const { subject, lines } = describeVendor(event);
-  return {
-    event: event.kind,
-    subject,
-    lines,
-    pageUrl: event.pageUrl,
-    webhook: null,
-    ntfy: NTFY[event.kind],
-    pushover: QUIET,
-    pager: null,
-  };
+function dedupKey(event: AlertEvent): string {
+  if (isSourceAlert(event) && event.alertId)
+    return `statoss:alert:${event.alertId}`;
+  return `statoss:${event.monitorId ?? event.monitor}`;
 }
 
 /** PagerDuty Events API v2: one trigger per outage, resolved by the same key. */
 export function pagerdutyPayload(
-  message: Message,
+  event: AlertEvent,
   routingKey: string,
+  action: "trigger" | "resolve",
 ): Record<string, unknown> {
-  const pager = message.pager;
+  const { subject, lines } = describeAlert(event);
+  const severity =
+    isSourceAlert(event) && event.alert
+      ? event.alert.severity
+      : event.kind === "went-slow"
+        ? "warning"
+        : event.kind === "test"
+          ? "info"
+          : "critical";
   return {
     routing_key: routingKey,
-    event_action: pager?.action,
-    dedup_key: pager?.key,
+    event_action: action,
+    dedup_key: dedupKey(event),
     payload: {
-      summary: message.subject,
-      source: pager?.source,
-      severity: pager?.severity,
-      timestamp: new Date(pager?.at ?? 0).toISOString(),
-      component: pager?.component,
-      group: pager?.group,
-      custom_details: { detail: message.lines.join("\n"), ...message.webhook },
+      summary: subject,
+      source: event.url || event.page,
+      severity,
+      timestamp: new Date(event.now).toISOString(),
+      component: event.monitor,
+      group: event.page,
+      custom_details: { detail: lines.join("\n"), ...webhookPayload(event) },
     },
-    links: [{ href: message.pageUrl, text: "Status page" }],
+    links: [{ href: event.pageUrl, text: linkLabel(event) }],
   };
 }
 
@@ -451,32 +654,90 @@ export function opsgenieBase(eu: boolean): string {
   return eu ? "https://api.eu.opsgenie.com" : "https://api.opsgenie.com";
 }
 
+const OPSGENIE_PRIORITY: Record<AlertFacts["severity"], string> = {
+  critical: "P1",
+  error: "P2",
+  warning: "P3",
+  info: "P5",
+};
+
 /** Opsgenie alerts API: create with an alias, close by the same alias. */
-export function opsgeniePayload(message: Message): Record<string, unknown> {
+export function opsgeniePayload(event: AlertEvent): Record<string, unknown> {
+  const { subject, lines } = describeAlert(event);
+  const priority =
+    isSourceAlert(event) && event.alert
+      ? OPSGENIE_PRIORITY[event.alert.severity]
+      : event.kind === "went-slow"
+        ? "P3"
+        : event.kind === "test"
+          ? "P5"
+          : "P1";
   return {
-    message: message.subject,
-    alias: message.pager?.key,
-    description: `${message.lines.join("\n")}\n${message.pageUrl}`,
-    priority: message.pager?.severity === "warning" ? "P3" : "P1",
+    message: subject,
+    alias: dedupKey(event),
+    description: `${lines.join("\n")}\n${event.pageUrl}`,
+    priority,
     source: "StatOSS",
-    entity: message.pager?.group,
-    details: message.webhook,
+    entity: event.page,
+    details: webhookPayload(event),
   };
 }
 
-/** Cuts text to at most `max` characters, ending in "…" when it was longer. */
-export function clip(text: string, max: number): string {
-  if (text.length <= max) return text;
-  if (max < 1) return "";
-  let end = max - 1;
-  // Never half a surrogate pair, which would not be valid text.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
+/** ntfy takes the text as the body and everything else as headers. */
+export function ntfyHeaders(event: AlertEvent): Record<string, string> {
+  const { subject } = describeAlert(event);
+  const priority: Record<AlertKind, string> = {
+    "went-down": "5",
+    "down-changed": "4",
+    "still-down": "4",
+    "went-slow": "4",
+    recovered: "3",
+    "back-to-normal": "3",
+    test: "3",
+    "quiet-incident": "3",
+    "vendor-changed": "3",
+    "alert-triggered":
+      event.alert?.severity === "info"
+        ? "3"
+        : event.alert?.severity === "warning"
+          ? "4"
+          : "5",
+    "alert-repeat": "4",
+    "alert-resolved": "3",
+    "alert-page":
+      event.alert?.severity === "info"
+        ? "3"
+        : event.alert?.severity === "warning"
+          ? "4"
+          : "5",
+    "alert-summary": "4",
+  };
+  const tags: Record<AlertKind, string> = {
+    "went-down": "rotating_light",
+    "down-changed": "rotating_light",
+    "still-down": "rotating_light",
+    "went-slow": "turtle",
+    recovered: "white_check_mark",
+    "back-to-normal": "white_check_mark",
+    test: "bell",
+    "quiet-incident": "memo",
+    "vendor-changed": "cloud",
+    "alert-triggered": "rotating_light",
+    "alert-repeat": "rotating_light",
+    "alert-resolved": "white_check_mark",
+    "alert-page": "rotating_light",
+    "alert-summary": "rotating_light",
+  };
+  return {
+    title: subject,
+    priority: priority[event.kind],
+    tags: tags[event.kind],
+    click: event.pageUrl,
+  };
 }
 
-/** Text for Telegram's HTML: the three characters it reads, and quotes. */
-export function escapeHtml(text: string): string {
+/** Text for Telegram's HTML: the three characters it reads as markup, and quotes for attributes. */
+function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -484,581 +745,490 @@ export function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** Telegram takes 4,096 characters of text in a message. */
-const TELEGRAM_MAX = 4096;
+/**
+ * At most `max` characters, the last an ellipsis when cut, and never half
+ * of a character that takes two. `size` measures a piece as it will be
+ * sent (escaped, say); plain length by default.
+ */
+function clip(
+  text: string,
+  max: number,
+  size: (piece: string) => number = (piece) => piece.length,
+): string {
+  if (size(text) <= max) return text;
+  let out = "";
+  let used = 0;
+  for (const char of text) {
+    const n = size(char);
+    if (used + n > max - 1) break;
+    out += char;
+    used += n;
+  }
+  return `${out}\u2026`;
+}
+
+/** Telegram takes 4,096 characters a message; the HTML is held to that too. */
+export const TELEGRAM_MAX = 4096;
 
 /**
- * Telegram's sendMessage: the subject in bold, the lines, and the page.
- * Every value is escaped, so nothing in a monitor's name or an error is
- * read as markup. The link is plain text, which Telegram makes a link
- * when it can, and which an address it cannot link (localhost) does not
- * make fail.
+ * Telegram's sendMessage: the subject in bold, the lines, and a link to the
+ * page, as HTML with every value escaped. Long text is cut so that the
+ * message, markup and all, stays within TELEGRAM_MAX and is still sent.
  */
 export function telegramPayload(
-  message: Message,
-  chat: string,
+  event: AlertEvent,
+  chatId: string,
 ): Record<string, unknown> {
-  // The subject and the page are bounded too, so the lines always have
-  // room and the whole message stays under the limit.
-  const subject = clip(message.subject, 256);
-  const page = clip(`Status page: ${message.pageUrl}`, 1024);
-  const body = clip(
-    message.lines.join("\n"),
-    TELEGRAM_MAX - subject.length - page.length - 2,
-  );
+  const { subject, lines } = describeAlert(event);
+  const escaped = (piece: string) => escapeHtml(piece).length;
+  const head = `<b>${escapeHtml(clip(subject, 256, escaped))}</b>`;
+  const tail = `<a href="${escapeHtml(event.pageUrl.slice(0, 512))}">${linkLabel(event)}</a>`;
+  const room = TELEGRAM_MAX - head.length - tail.length - 2;
   return {
-    chat_id: chat,
-    text: [
-      `<b>${escapeHtml(subject)}</b>`,
-      body && escapeHtml(body),
-      escapeHtml(page),
-    ]
-      .filter((part) => part !== "")
-      .join("\n"),
+    chat_id: chatId,
+    text: [head, escapeHtml(clip(lines.join("\n"), room, escaped)), tail].join(
+      "\n",
+    ),
     parse_mode: "HTML",
     disable_web_page_preview: true,
   };
 }
 
+/** The alerts that say a monitor is down; Pushover sends them above normal. */
+const DOWN_KINDS: ReadonlySet<AlertKind> = new Set([
+  "went-down",
+  "down-changed",
+  "still-down",
+]);
+
+/** Pushover's limits: the title, the message and the link. */
+export const PUSHOVER_MAX = { title: 250, message: 1024, url: 512 };
+
+/** Pushover's emergency notices repeat this often, in seconds, for this long at most. */
+export const PUSHOVER_RETRY = 60;
+export const PUSHOVER_EXPIRE = 10_800;
+
+/** What an emergency notice is tagged with, so the recovery can cancel its repeats. */
+export function pushoverTag(event: AlertEvent): string {
+  if (isSourceAlert(event) && event.alertId)
+    return alertPushoverTag(event.alertId);
+  return `statoss-${(event.monitorId ?? event.monitor).replace(/[^\w-]/g, "")}`;
+}
+
+/** The tag of a source's alert's emergency notices. */
+export function alertPushoverTag(alertId: string): string {
+  return `statoss-alert-${alertId.replace(/[^\w-]/g, "")}`;
+}
+
 /**
- * Pushover's messages API, as form fields. Its limits: a title of 250
- * characters, a message of 1,024, a link of 512. A page address longer
- * than that is left out rather than cut, which would break it.
+ * Pushover's messages API, as form fields: down alerts at high priority
+ * (1), everything else at normal (0). With the repeat on, the alert that
+ * a monitor went down goes as an emergency (2), which Pushover repeats
+ * until someone acknowledges it; a still-down notice stays at 1, since the
+ * emergency is already repeating. Text past Pushover's limits is cut, so
+ * the alert is still sent.
  */
 export function pushoverPayload(
-  message: Message,
-  d: { pushover: string; token: string; emergency?: boolean },
+  event: AlertEvent,
+  d: { user: string; token: string; emergency: boolean },
 ): Record<string, string> {
-  const emergency = d.emergency === true && message.pushover.emergency;
+  const { subject, lines } = describeAlert(event);
+  const paging =
+    (event.kind === "alert-triggered" || event.kind === "alert-page") &&
+    event.alert?.severity !== "info";
+  const priority =
+    (event.kind === "went-down" || paging) && d.emergency
+      ? 2
+      : DOWN_KINDS.has(event.kind) || paging || event.kind === "alert-repeat"
+        ? 1
+        : 0;
   return {
     token: d.token,
-    user: d.pushover,
-    title: clip(message.subject, 250),
-    message: clip(message.lines.join("\n") || message.subject, 1024),
-    ...(message.pageUrl.length <= 512
-      ? { url: message.pageUrl, url_title: "Status page" }
+    user: d.user,
+    title: clip(subject, PUSHOVER_MAX.title),
+    message: clip(lines.join("\n"), PUSHOVER_MAX.message),
+    url: event.pageUrl.slice(0, PUSHOVER_MAX.url),
+    url_title: linkLabel(event),
+    priority: String(priority),
+    ...(priority === 2
+      ? {
+          retry: String(PUSHOVER_RETRY),
+          expire: String(PUSHOVER_EXPIRE),
+          tags: pushoverTag(event),
+          ...(event.pushoverCallback
+            ? { callback: event.pushoverCallback.slice(0, 512) }
+            : {}),
+        }
       : {}),
-    priority: emergency ? "2" : String(message.pushover.priority),
-    // Repeated every minute until acknowledged, for three hours at most.
-    ...(emergency ? { retry: "60", expire: "10800" } : {}),
   };
+}
+
+/** A Teams workflow posts the alert as an Adaptive Card with a link to the page. */
+export function teamsPayload(event: AlertEvent): Record<string, unknown> {
+  const { subject, lines } = describeAlert(event);
+  return teamsMessage(subject, lines, [[linkLabel(event), event.pageUrl]]);
+}
+
+export interface AlertResult {
+  /** The destination's id, as it was given. */
+  destinationId: string;
+  channel: ChannelName;
+  ok: boolean;
+  /** What went wrong, for the settings page's test button. */
+  error?: string;
+  /** Whether the other side refused it, so another try would not help. */
+  refused?: boolean;
+  /** email: the provider's id for the message, for its later reports. */
+  messageId?: string | null;
+}
+
+/** A Telegram chat as the dashboard names it: "@northwind_status", or "chat -1001234567890". */
+export function telegramChatName(chatId: string): string {
+  return chatId.startsWith("@") ? chatId : `chat ${chatId}`;
+}
+
+/** A key by its last four, which say which one it is without giving it away. */
+export function keyEnding(what: string, key: string): string {
+  return `${what} ending ${key.slice(-4)}`;
+}
+
+/** The record's name for a destination; never a secret. */
+export function destinationTarget(d: AlertDestination): string {
+  switch (d.kind) {
+    case "email":
+      return d.to;
+    case "slack":
+    case "discord":
+    case "webhook":
+    case "ntfy":
+    case "teams":
+      return targetOf(d.url);
+    case "pagerduty":
+      return "PagerDuty";
+    case "opsgenie":
+      return "Opsgenie";
+    case "telegram":
+      return telegramChatName(d.chatId);
+    case "pushover":
+      return keyEnding("user key", d.user);
+  }
 }
 
 /**
- * One Adaptive Card, the form a Teams workflow posts. Text runs, not text
- * blocks: a text block reads Markdown, and the words are shown as written.
+ * POSTs one alert. A refusal throws "<host> answered <status>", and with
+ * `explain`, what the other side said about it after a colon: "chat not
+ * found". Never the URL itself, which may hold a token.
  */
-export function teamsPayload(message: Message): Record<string, unknown> {
-  const paragraphs = message.lines.map((line) => clip(line, 4000));
-  return {
-    type: "message",
-    attachments: [
-      {
-        contentType: "application/vnd.microsoft.card.adaptive",
-        contentUrl: null,
-        content: {
-          $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
-          type: "AdaptiveCard",
-          version: "1.4",
-          body: [
-            {
-              type: "RichTextBlock",
-              inlines: [
-                {
-                  type: "TextRun",
-                  text: message.subject,
-                  weight: "Bolder",
-                  size: "Medium",
-                },
-              ],
-            },
-            ...paragraphs.map((p) => ({
-              type: "RichTextBlock",
-              inlines: [{ type: "TextRun", text: p }],
-            })),
-          ],
-          actions: [
-            {
-              type: "Action.OpenUrl",
-              title: "Status page",
-              url: message.pageUrl,
-            },
-          ],
-        },
-      },
-    ],
-  };
-}
-
-export function smtpSend(smtp: SmtpConfig): SendMail {
-  const transport = nodemailer.createTransport({
-    host: smtp.host,
-    port: smtp.port,
-    secure: smtp.port === 465,
-    // Never fall back to a plain-text session on submission ports.
-    requireTLS: smtp.port !== 465,
-    auth: { user: smtp.user, pass: process.env.SMTP_PASS },
-  });
-  return (mail) => transport.sendMail(mail);
-}
-
-export interface AlertDeps {
-  /** Null when no SMTP is configured; email destinations are then skipped. */
-  send: SendMail | null;
-  from: string;
-  fetch: typeof fetch;
-  /**
-   * Runs a retry later. Left out, a send that fails is not tried again,
-   * which is what the tests want.
-   */
-  schedule?: (task: () => void, delayMs: number) => void;
-}
-
-/** A send that did not get through is tried again after these waits. */
-export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
-
 async function post(
   fetchFn: typeof fetch,
   url: string,
   body: string,
   headers: Record<string, string>,
   contentType = "application/json",
+  explain?: (answer: string) => string | null,
 ): Promise<void> {
-  const res = await fetchFn(url, {
+  // Destinations are typed in by owners and posted to from our servers, so
+  // one on this box or its network is refused, and the
+  // connection goes to the address that was checked (src/lib/public-fetch.ts).
+  // No redirects: a destination that moved has to be updated, and a hop
+  // could otherwise point the POST at an address the guard refused.
+  const res = await (fetchFn === fetch ? fetchPublic : fetchFn)(url, {
     method: "POST",
     headers: { "content-type": contentType, ...headers },
     body,
     signal: AbortSignal.timeout(10_000),
+    redirect: "manual",
   });
-  if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
-  void res.body?.cancel().catch(() => {});
+  if (res.ok || !explain) void res.body?.cancel().catch(() => {});
+  if (res.ok) return;
+  const said = explain
+    ? explain((await res.text().catch(() => "")).slice(0, 4000))
+    : null;
+  throw new Error(
+    `${new URL(url).host} answered ${res.status}${said ? `: ${said}` : ""}`,
+  );
 }
 
-export type ChannelName =
-  | "email"
-  | "slack"
-  | "discord"
-  | "webhook"
-  | "pagerduty"
-  | "opsgenie"
-  | "ntfy"
-  | "telegram"
-  | "pushover"
-  | "teams";
+/** Plain text into a Slack channel through its incoming webhook. */
+export function postSlackText(
+  fetchFn: typeof fetch,
+  url: string,
+  text: string,
+): Promise<void> {
+  return post(fetchFn, url, JSON.stringify({ text }), {});
+}
 
-export interface AlertResult {
-  channel: ChannelName;
-  ok: boolean;
-  error?: string;
+/** One line of what an API said, without the secret that was sent to it. */
+function said(text: unknown, secret: string): string | null {
+  if (typeof text !== "string") return null;
+  const line = text.split(secret).join("[token]").replace(/\s+/g, " ").trim();
+  return line === "" ? null : clip(line, 200);
+}
+
+/**
+ * An error to log and record in place of one from a request whose URL
+ * held a token: its message without the token, and nothing else, so no
+ * cause or stack a library attached can carry the URL into the log.
+ */
+function withoutSecret(err: unknown, secret: string): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  return new Error(message.split(secret).join("[token]"));
 }
 
 const PAGERDUTY_EVENTS = "https://events.pagerduty.com/v2/enqueue";
-const TELEGRAM_API = "https://api.telegram.org";
-const PUSHOVER_MESSAGES = "https://api.pushover.net/1/messages.json";
 
-/**
- * A send refused for a reason that trying again cannot fix: a wrong token,
- * a chat or a workflow that is gone, a bot that was blocked. It is logged
- * with the reason and not retried.
- */
-export class SetupError extends Error {}
-
-/** Whether a refusal is the setup's fault: a 4xx, but not 408 or 429. */
-export function isSetupStatus(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * What an API's error body says: Telegram's description (and a group's
- * new chat id, once it became a supergroup), Pushover's errors, a
- * workflow's error message, or short plain text. Never an HTML page.
- */
-export function refusalText(text: string): string {
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    const plain = text.replace(/\s+/g, " ").trim();
-    return plain.startsWith("<") ? "" : clip(plain, 300);
-  }
-  if (!isRecord(body)) return "";
-  const error = isRecord(body.error) ? body.error : {};
-  let said =
-    typeof body.description === "string"
-      ? body.description
-      : Array.isArray(body.errors)
-        ? body.errors.filter((e) => typeof e === "string").join("; ")
-        : typeof error.message === "string"
-          ? error.message
-          : typeof body.message === "string"
-            ? body.message
-            : "";
-  const moved = isRecord(body.parameters)
-    ? body.parameters.migrate_to_chat_id
-    : undefined;
-  if (typeof moved === "number") said += `; the chat id is now ${moved}`;
-  return clip(said.replace(/\s+/g, " ").trim(), 300);
-}
-
-/** What to look at when a channel refuses a send for good. */
-const SETUP_HINTS: Record<
-  "telegram" | "pushover" | "teams",
-  (status: number) => string
-> = {
-  telegram: (status) =>
-    status === 401 || status === 404
-      ? "Check the bot token."
-      : status === 403
-        ? "Add the bot to the chat again, or unblock it."
-        : "Check the chat id, and that the bot is in the chat and may post there.",
-  pushover: () => "Check the user key and the application token.",
-  teams: () => "Check the workflow URL, and that the workflow is turned on.",
-};
-
-/**
- * Posts to Telegram, Pushover or a Teams workflow. A refusal says what the
- * service said; one that is the setup's fault is a SetupError, with what
- * to check.
- */
-async function postOrRefuse(
+/** A test opens and closes at once, so nothing is left ringing. */
+async function sendPagerDuty(
   fetchFn: typeof fetch,
-  channel: keyof typeof SETUP_HINTS,
-  url: string,
-  body: string,
-  contentType: string,
+  key: string,
+  event: AlertEvent,
 ): Promise<void> {
-  const res = await fetchFn(url, {
-    method: "POST",
-    headers: { "content-type": contentType },
-    body,
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (res.ok) {
-    void res.body?.cancel().catch(() => {});
-    return;
-  }
-  const said = refusalText(await res.text().catch(() => ""));
-  // The host only: Telegram's address holds the bot token.
-  const answer = `${new URL(url).host} answered ${res.status}`;
-  if (!isSetupStatus(res.status))
-    throw new Error(said ? `${answer}: ${said}` : answer);
-  const hint = SETUP_HINTS[channel](res.status);
-  throw new SetupError(
-    said
-      ? `${answer}: ${said.replace(/\.?$/, ".")} ${hint}`
-      : `${answer}. ${hint}`,
-  );
-}
-
-export function channelOf(d: Destination): ChannelName {
-  if ("email" in d) return "email";
-  if ("slack" in d) return "slack";
-  if ("discord" in d) return "discord";
-  if ("pagerduty" in d) return "pagerduty";
-  if ("opsgenie" in d) return "opsgenie";
-  if ("ntfy" in d) return "ntfy";
-  if ("telegram" in d) return "telegram";
-  if ("pushover" in d) return "pushover";
-  if ("teams" in d) return "teams";
-  return "webhook";
-}
-
-/**
- * Closes other alerts on a pager beside the one being sent, never before
- * it: a close that fails is logged and must not hold up or sink the alert
- * itself, least of all a monitor going down.
- */
-function closeAside(
-  keys: string[] | undefined,
-  subject: string,
-  close: (key: string) => Promise<void>,
-): void {
-  for (const key of keys ?? [])
-    close(key).catch((err: unknown) =>
-      console.error(
-        `[alerts] closing ${key} for "${subject}" failed: ${reasonOf(err)}`,
-      ),
-    );
-}
-
-/**
- * Sends one message to one destination. Null when the destination has no
- * use for it: an email without SMTP, a notice to a pager, a vendor's change
- * to a webhook.
- */
-function deliver(
-  d: Destination,
-  message: Message,
-  deps: AlertDeps,
-): Promise<void> | null {
-  const text = message.lines.join("\n");
-  if ("email" in d) {
-    if (deps.send === null) return null;
-    return deps
-      .send({
-        from: deps.from,
-        to: d.email,
-        subject: message.subject,
-        text: `${text}\n\nStatus page: ${message.pageUrl}\n`,
-      })
-      .then(() => undefined);
-  }
-  if ("slack" in d)
-    return post(
-      deps.fetch,
-      d.slack,
-      JSON.stringify({
-        text: [
-          `*${message.subject}*`,
-          ...message.lines,
-          `<${message.pageUrl}|Status page>`,
-        ].join("\n"),
-      }),
-      {},
-    );
-  if ("discord" in d)
-    return post(
-      deps.fetch,
-      d.discord,
-      JSON.stringify({
-        content: [
-          `**${message.subject}**`,
-          ...message.lines,
-          `Status page: ${message.pageUrl}`,
-        ].join("\n"),
-      }),
-      {},
-    );
-  if ("pagerduty" in d) {
-    const pager = message.pager;
-    if (pager === null) return null;
-    closeAside(pager.closes, message.subject, (closed) =>
-      post(
-        deps.fetch,
-        PAGERDUTY_EVENTS,
-        JSON.stringify({
-          routing_key: d.pagerduty,
-          event_action: "resolve",
-          dedup_key: closed,
-        }),
-        {},
-      ),
-    );
-    return post(
-      deps.fetch,
+  const phase = lifecycle(event.kind);
+  const actions: Array<"trigger" | "resolve"> =
+    phase === "test" ? ["trigger", "resolve"] : [phase];
+  for (const action of actions)
+    await post(
+      fetchFn,
       PAGERDUTY_EVENTS,
-      JSON.stringify(pagerdutyPayload(message, d.pagerduty)),
+      JSON.stringify(pagerdutyPayload(event, key, action)),
       {},
     );
-  }
-  if ("opsgenie" in d) {
-    if (message.pager === null) return null;
-    const base = opsgenieBase(d.region === "eu");
-    const headers = { authorization: `GenieKey ${d.opsgenie}` };
-    const pager = message.pager;
-    const close = (key: string) =>
-      post(
-        deps.fetch,
-        `${base}/v2/alerts/${encodeURIComponent(key)}/close?identifierType=alias`,
-        JSON.stringify({ source: "StatOSS", note: message.subject }),
-        headers,
-      );
-    closeAside(pager.closes, message.subject, close);
-    return pager.action === "trigger"
-      ? post(
-          deps.fetch,
-          `${base}/v2/alerts`,
-          JSON.stringify(opsgeniePayload(message)),
-          headers,
-        )
-      : close(pager.key);
-  }
-  if ("ntfy" in d)
-    return post(
-      deps.fetch,
-      d.ntfy,
-      text,
-      {
-        title: headerText(message.subject),
-        priority: message.ntfy.priority,
-        tags: message.ntfy.tags,
-        click: message.pageUrl,
-        ...(d.token ? { authorization: `Bearer ${d.token}` } : {}),
+}
+
+async function sendOpsgenie(
+  fetchFn: typeof fetch,
+  target: { key: string; eu: boolean },
+  event: AlertEvent,
+): Promise<void> {
+  const base = opsgenieBase(target.eu);
+  const headers = { authorization: `GenieKey ${target.key}` };
+  const phase = lifecycle(event.kind);
+  if (phase !== "resolve")
+    await post(
+      fetchFn,
+      `${base}/v2/alerts`,
+      JSON.stringify(opsgeniePayload(event)),
+      headers,
+    );
+  if (phase !== "trigger")
+    await post(
+      fetchFn,
+      `${base}/v2/alerts/${encodeURIComponent(dedupKey(event))}/close?identifierType=alias`,
+      JSON.stringify({ source: "StatOSS", note: describeAlert(event).subject }),
+      headers,
+    );
+}
+
+async function sendNtfy(
+  fetchFn: typeof fetch,
+  target: { url: string; token: string | null },
+  event: AlertEvent,
+): Promise<void> {
+  const { lines } = describeAlert(event);
+  await post(
+    fetchFn,
+    target.url,
+    lines.join("\n"),
+    {
+      ...ntfyHeaders(event),
+      ...(target.token ? { authorization: `Bearer ${target.token}` } : {}),
+    },
+    "text/plain; charset=utf-8",
+  );
+}
+
+/**
+ * Telegram's Bot API, through the owner's own bot. Its answer to a
+ * refusal carries a description ("Bad Request: chat not found"), which
+ * goes on the record.
+ */
+async function sendTelegram(
+  fetchFn: typeof fetch,
+  target: { chatId: string; token: string },
+  event: AlertEvent,
+): Promise<void> {
+  try {
+    await post(
+      fetchFn,
+      `${env.telegramApiUrl}/bot${target.token}/sendMessage`,
+      JSON.stringify(telegramPayload(event, target.chatId)),
+      {},
+      "application/json",
+      (answer) => {
+        try {
+          const body = JSON.parse(answer) as { description?: unknown };
+          return said(body.description, target.token);
+        } catch {
+          return null;
+        }
       },
-      "text/plain; charset=utf-8",
     );
-  if ("telegram" in d)
-    return postOrRefuse(
-      deps.fetch,
-      "telegram",
-      `${TELEGRAM_API}/bot${d.token}/sendMessage`,
-      JSON.stringify(telegramPayload(message, d.telegram)),
-      "application/json",
+  } catch (err) {
+    throw withoutSecret(err, target.token);
+  }
+}
+
+/**
+ * Pushover's messages API. A refusal says which field was wrong
+ * ({"token": "invalid"}). A recovery cancels the repeats of the emergency
+ * notices the outage sent, once it has been sent itself; a cancel that
+ * does not get through leaves them to expire.
+ */
+async function sendPushover(
+  fetchFn: typeof fetch,
+  target: { user: string; token: string; emergency: boolean },
+  event: AlertEvent,
+): Promise<void> {
+  const base = env.pushoverApiUrl;
+  const form = "application/x-www-form-urlencoded";
+  try {
+    await post(
+      fetchFn,
+      `${base}/1/messages.json`,
+      new URLSearchParams(pushoverPayload(event, target)).toString(),
+      {},
+      form,
+      (answer) => {
+        try {
+          const body = JSON.parse(answer) as {
+            token?: unknown;
+            user?: unknown;
+            errors?: unknown;
+          };
+          if (body.token === "invalid") return "application token is invalid";
+          if (body.user === "invalid") return "user key is invalid";
+          return Array.isArray(body.errors)
+            ? said(body.errors.join("; "), target.token)
+            : null;
+        } catch {
+          return null;
+        }
+      },
     );
-  if ("pushover" in d)
-    return postOrRefuse(
-      deps.fetch,
-      "pushover",
-      PUSHOVER_MESSAGES,
-      new URLSearchParams(pushoverPayload(message, d)).toString(),
-      "application/x-www-form-urlencoded",
-    );
-  if ("teams" in d)
-    return postOrRefuse(
-      deps.fetch,
-      "teams",
-      d.teams,
-      JSON.stringify(teamsPayload(message)),
-      "application/json",
-    );
-  if (message.webhook === null) return null;
-  const body = JSON.stringify(message.webhook);
-  return post(deps.fetch, d.webhook, body, {
-    "x-statoss-event": message.event,
-    "x-statoss-signature": signWebhook(d.secret, body),
+    if (
+      target.emergency &&
+      (event.kind === "recovered" || event.kind === "alert-resolved")
+    )
+      await cancelPushoverEmergency(fetchFn, target.token, pushoverTag(event));
+  } catch (err) {
+    throw withoutSecret(err, target.token);
+  }
+}
+
+/**
+ * Stops the repeats of the emergency notices with a tag, after a
+ * recovery or once someone acknowledged the alert. One that does not get
+ * through leaves them to expire.
+ */
+export async function cancelPushoverEmergency(
+  fetchFn: typeof fetch,
+  token: string,
+  tag: string,
+): Promise<void> {
+  await post(
+    fetchFn,
+    `${env.pushoverApiUrl}/1/receipts/cancel_by_tag/${encodeURIComponent(tag)}.json`,
+    new URLSearchParams({ token }).toString(),
+    {},
+    "application/x-www-form-urlencoded",
+  ).catch((err: unknown) => {
+    console.error("[alerts] pushover cancel failed", withoutSecret(err, token));
   });
 }
 
-/**
- * Text for an HTTP header: one line, and RFC 2047 encoded when it is not
- * plain ASCII, which ntfy reads and fetch would otherwise refuse.
- */
-export function headerText(text: string): string {
-  const line = text.replace(/[\r\n]+/g, " ").trim();
-  return /^[\x20-\x7e]*$/.test(line)
-    ? line
-    : `=?UTF-8?B?${Buffer.from(line, "utf8").toString("base64")}?=`;
-}
-
-function reasonOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * Logs a send that failed, and says whether to try it again: not when the
- * destination is set up wrong, since the same send would fail the same way.
- */
-function logFailure(
-  channel: ChannelName,
-  message: Message,
-  err: unknown,
-): boolean {
-  if (err instanceof SetupError) {
-    console.error(
-      `[alerts] ${channel} refused "${message.subject}", not trying again: ${err.message}`,
-    );
-    return false;
-  }
-  console.error(
-    `[alerts] ${channel} failed for "${message.subject}": ${reasonOf(err)}`,
-  );
-  return true;
-}
-
-/**
- * Tries a failed send again after one, five and fifteen minutes, as long
- * as `stillHolds` says the message is still true: a "went down" for a
- * monitor that has recovered since is dropped, not delivered late. Every
- * attempt is logged, which is the delivery record.
- */
-function retryLater(
-  d: Destination,
-  message: Message,
-  deps: AlertDeps,
-  stillHolds: () => boolean,
-  attempt: number,
-): void {
-  const channel = channelOf(d);
-  const delay = RETRY_DELAYS_MS[attempt];
-  if (deps.schedule === undefined || delay === undefined) {
-    if (deps.schedule !== undefined)
-      console.error(
-        `[alerts] ${channel}: gave up on "${message.subject}" after ${attempt + 1} attempts`,
-      );
-    return;
-  }
-  console.warn(
-    `[alerts] ${channel}: trying "${message.subject}" again in ${delay / 60_000} min`,
-  );
-  deps.schedule(() => {
-    if (!stillHolds()) {
-      console.log(
-        `[alerts] ${channel}: dropped "${message.subject}", no longer true`,
-      );
-      return;
-    }
-    const task = deliver(d, message, deps);
-    if (task === null) return;
-    task.then(
-      () =>
-        console.log(
-          `[alerts] ${channel}: sent "${message.subject}" on attempt ${attempt + 2}`,
-        ),
-      (err: unknown) => {
-        if (logFailure(channel, message, err))
-          retryLater(d, message, deps, stillHolds, attempt + 1);
-      },
-    );
-  }, delay);
-}
-
-/**
- * Delivers one message to every destination. Destinations fail on their
- * own: a dead Slack webhook does not stop the email. Never throws. The
- * results are those of the first attempt; retries run in the background.
- */
-export async function sendMessage(
-  destinations: Destination[],
-  message: Message,
-  deps: AlertDeps,
-  stillHolds: () => boolean = () => true,
-): Promise<AlertResult[]> {
-  const tasks: Array<[Destination, Promise<void>]> = [];
-  for (const d of destinations) {
-    const task = deliver(d, message, deps);
-    if (task !== null) tasks.push([d, task]);
-  }
-  const results = await Promise.allSettled(tasks.map(([, p]) => p));
-  return results.map((result, i) => {
-    const d = tasks[i][0];
-    const channel = channelOf(d);
-    if (result.status === "fulfilled") {
-      console.log(`[alerts] ${channel}: sent "${message.subject}"`);
-      return { channel, ok: true };
-    }
-    const error = reasonOf(result.reason);
-    if (logFailure(channel, message, result.reason))
-      retryLater(d, message, deps, stillHolds, 0);
-    return { channel, ok: false, error };
-  });
-}
-
-export function sendAlerts(
-  destinations: Destination[],
+/** Sends one alert to one destination; the provider's message id for email. */
+function deliver(
+  d: AlertDestination,
   event: AlertEvent,
   deps: AlertDeps,
-  stillHolds?: () => boolean,
-): Promise<AlertResult[]> {
-  return sendMessage(destinations, alertMessage(event), deps, stillHolds);
+): Promise<string | null | void> {
+  switch (d.kind) {
+    case "email":
+      return deps.send({
+        from: alertsFrom(),
+        to: d.to,
+        ...buildAlertEmail(event),
+      });
+    case "slack":
+      return post(
+        deps.fetch,
+        d.url,
+        JSON.stringify(slackPayload(event, d.interactive === true)),
+        {},
+      );
+    case "discord":
+      return post(deps.fetch, d.url, JSON.stringify(discordPayload(event)), {});
+    case "pagerduty":
+      return sendPagerDuty(deps.fetch, d.key, event);
+    case "opsgenie":
+      return sendOpsgenie(deps.fetch, d, event);
+    case "ntfy":
+      return sendNtfy(deps.fetch, d, event);
+    case "telegram":
+      return sendTelegram(deps.fetch, d, event);
+    case "pushover":
+      return sendPushover(deps.fetch, d, event);
+    case "teams":
+      return post(deps.fetch, d.url, JSON.stringify(teamsPayload(event)), {});
+    case "webhook": {
+      const body = JSON.stringify(webhookPayload(event));
+      return post(deps.fetch, d.url, body, {
+        "x-statoss-event": event.kind,
+        "x-statoss-signature": signWebhook(d.secret, body),
+      });
+    }
+  }
 }
 
-export function sendNotice(
-  destinations: Destination[],
-  event: NoticeEvent,
-  deps: AlertDeps,
+/**
+ * Delivers one alert to every destination given. Each fails on its own:
+ * a dead Slack webhook does not stop the email.
+ */
+export async function sendAlerts(
+  destinations: AlertDestination[],
+  event: AlertEvent,
+  deps: AlertDeps = { send: sendMail, fetch },
 ): Promise<AlertResult[]> {
-  return sendMessage(destinations, noticeMessage(event), deps);
+  const { subject } = describeAlert(event);
+  const results = await Promise.allSettled(
+    destinations.map((d) => deliver(d, event, deps)),
+  );
+  return results.map((result, i) => {
+    const d = destinations[i];
+    recordAlert(d.kind, result.status === "fulfilled");
+    if (result.status === "fulfilled") {
+      console.log(`[alerts] ${d.kind}: sent "${subject}"`);
+      return {
+        destinationId: d.id,
+        channel: d.kind,
+        ok: true,
+        ...(typeof result.value === "string"
+          ? { messageId: result.value }
+          : {}),
+      };
+    }
+    const reason: unknown = result.reason;
+    if (reason instanceof MailOffError)
+      console.warn(`[alerts] no email for "${subject}": SMTP_HOST is not set`);
+    else console.error(`[alerts] ${d.kind} failed for "${subject}"`, reason);
+    return {
+      destinationId: d.id,
+      channel: d.kind,
+      ok: false,
+      error: reason instanceof Error ? reason.message : String(reason),
+      refused: refusedForGood(reason),
+    };
+  });
 }
 
-export function sendVendorAlert(
-  destinations: Destination[],
-  event: VendorEvent,
-  deps: AlertDeps,
-  stillHolds?: () => boolean,
-): Promise<AlertResult[]> {
-  return sendMessage(destinations, vendorMessage(event), deps, stillHolds);
+/** One email alert, kept for callers that only have an address. */
+export async function sendAlert(
+  to: string,
+  event: AlertEvent,
+  send: SendMail = sendMail,
+): Promise<void> {
+  await sendAlerts([{ id: "email", kind: "email", to }], event, {
+    send,
+    fetch,
+  });
 }

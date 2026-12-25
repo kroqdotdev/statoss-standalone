@@ -1,30 +1,53 @@
 name: Image
 
+# Builds the three images and pushes them when a version tag such as v1.0.0
+# is pushed: the app, its error intake and the prober, for amd64 and arm64.
+# `latest` follows the newest release; a pre-release such as v1.0.0-rc.1
+# gets its own tag only.
+
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
-  workflow_dispatch:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: image-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
-
-env:
-  GHCR_IMAGE: ghcr.io/kroqdotdev/statoss-standalone
+  cancel-in-progress: false
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: statoss-standalone
+            context: .
+            description: Self-hosted uptime monitoring, status pages, on-call and error tracking.
+          - name: statoss-standalone-intake
+            context: intake
+            description: Takes errors and logs for StatOSS and writes them to ClickHouse.
+          - name: statoss-prober
+            context: prober
+            description: A second place StatOSS checks monitors from.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag names the app's version
+        run: |
+          have=$(node -p "require('./package.json').version")
+          [ "${GITHUB_REF_NAME#v}" = "$have" ] || { echo "::error::tag $GITHUB_REF_NAME, but package.json says $have"; exit 1; }
 
       # Docker Hub is used only when both secrets are set. Without them the
-      # image goes to GHCR alone.
+      # images go to GHCR alone.
       - name: Check for Docker Hub secrets
         id: dockerhub
         env:
@@ -38,12 +61,12 @@ jobs:
             echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set, so the image is pushed to GHCR only."
           fi
 
-      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -51,7 +74,7 @@ jobs:
 
       - name: Log in to Docker Hub
         if: steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -59,45 +82,50 @@ jobs:
 
       - name: Image names, tags and labels
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         env:
           DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
         with:
           images: |
-            ${{ env.GHCR_IMAGE }}
-            name=docker.io/${{ secrets.DOCKERHUB_USERNAME || 'unset' }}/statoss-standalone,enable=${{ steps.dockerhub.outputs.enabled == 'true' }}
+            ghcr.io/kroqdotdev/${{ matrix.name }}
+            name=docker.io/${{ secrets.DOCKERHUB_USERNAME || 'unset' }}/${{ matrix.name }},enable=${{ steps.dockerhub.outputs.enabled == 'true' }}
+          # `latest` for a release, never for a pre-release.
           flavor: |
-            latest=false
+            latest=auto
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha,prefix=sha-,format=short
           labels: |
-            org.opencontainers.image.title=statoss-standalone
-            org.opencontainers.image.description=Self-hosted status page in one container: uptime checks, SQLite storage, a public page for each site, and alerts.
+            org.opencontainers.image.title=${{ matrix.name }}
+            org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.source=https://github.com/kroqdotdev/statoss-standalone
             org.opencontainers.image.licenses=MIT
           annotations: |
-            org.opencontainers.image.title=statoss-standalone
-            org.opencontainers.image.description=Self-hosted status page in one container: uptime checks, SQLite storage, a public page for each site, and alerts.
+            org.opencontainers.image.title=${{ matrix.name }}
+            org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.source=https://github.com/kroqdotdev/statoss-standalone
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: true
+          # How the image was built and what is in it, kept beside it in the
+          # registry.
+          provenance: mode=max
+          sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          # A new value every run, so the image's apt upgrade is never
-          # taken from the cache and each published build gets Debian's
-          # latest fixes.
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          # A new PACKAGES_CHECKED every run, so the image's apt upgrade is
+          # never taken from the cache and each published build gets
+          # Debian's latest fixes.
           build-args: |
             PACKAGES_CHECKED=${{ github.run_id }}-${{ github.run_attempt }}
+            GIT_SHA=${{ github.sha }}
+            RELEASE=${{ github.ref_name }}

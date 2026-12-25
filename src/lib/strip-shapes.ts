@@ -3,10 +3,10 @@ import type { Bucket } from "./queries";
 /**
  * The bars of a check strip, drawn as one path per colour rather than two
  * or three rectangles per bucket. A day of one-minute buckets was about 860
- * SVG elements; as paths it is a few strings with coordinates to two
- * decimals, the same picture in a quarter of the markup. The strip's
- * pointer and keyboard handling work from the pointer's position, not the
- * shapes, so nothing else changes.
+ * SVG elements with heights written to sixteen decimals; as paths it is a
+ * few strings with coordinates to two decimals, the same picture in a
+ * quarter of the markup. The strip's pointer and keyboard handling work
+ * from the pointer's position, not the shapes, so nothing else changes.
  */
 
 /** The strip's height in its own units. */
@@ -72,41 +72,43 @@ class Rects {
 export interface StripSizes {
   /** The shortest bar for checks with a response time. */
   minBar: number;
-  /** The bar for passing checks without one (heartbeats, certificates). */
+  /** The bar for passing checks without one (heartbeats). */
   flatBar: number;
   minMark: number;
   cap: number;
+  /** Whether buckets with only maintenance checks get a stub. */
+  maintenance: boolean;
 }
 
-/** A strip of checks with response times. */
-export const TIMED_STRIP: StripSizes = {
+/** The status page's strip. */
+export const PAGE_STRIP: StripSizes = {
   minBar: MIN_BAR,
   flatBar: MIN_BAR * 2,
   minMark: MIN_MARK,
   cap: CAP,
+  maintenance: true,
 };
 
-/**
- * A strip without response times, which is drawn less than half as tall:
- * every passed bar is one height, and the marks and caps are scaled up so
- * they are as thick on the screen as on a timed strip.
- */
-export const FLAT_STRIP: StripSizes = {
-  minBar: 55,
-  flatBar: 55,
-  minMark: 20,
-  cap: 5.5,
+/** The dashboard's small strip on monitor cards: fatter marks, no stubs. */
+export const MINI_STRIP: StripSizes = {
+  minBar: 6,
+  flatBar: 12,
+  minMark: 14,
+  cap: 4,
+  maintenance: false,
 };
 
 /**
  * The strip's shapes for these buckets on a latency scale topping out at
- * `scaleMax`.
+ * `scaleMax`. `caps` draws the darker top edge; it is left off when
+ * location lines are drawn over the bars, where it would read as a line.
  */
 export function stripLayers(
   buckets: Bucket[],
   scaleMax: number,
   slowThresholdMs: number | null,
-  sizes: StripSizes = TIMED_STRIP,
+  caps: boolean,
+  sizes: StripSizes = PAGE_STRIP,
 ): StripLayers {
   const H = STRIP_H;
   const out = {
@@ -122,14 +124,14 @@ export function stripLayers(
     const x = i + BAR_X;
     if (b.total === 0) {
       // Maintenance only: a quiet grey stub, nothing counted.
-      if (b.maintenance > 0)
+      if (sizes.maintenance && b.maintenance > 0)
         out.maintenance.add(x, H - sizes.flatBar, BAR_W, sizes.flatBar);
       return;
     }
     const failed = b.total - b.up;
-    // Drawn over the threshold, or half its checks or more judged slow (a
-    // bar is the median of the checks around it, and can sit under the
-    // line while its own were slow), or, without a response time (a
+    // Drawn over the threshold, or half its checks or more judged slow
+    // (a region levelled to its fastest place can draw under the line
+    // while its checks were slow), or, without a response time (a
     // component's degraded spell), any of them.
     const slow =
       (slowThresholdMs !== null &&
@@ -146,7 +148,8 @@ export function stripLayers(
         : Math.max(sizes.minBar, (b.latencyMs / scaleMax) * H);
     if (h > 0) {
       (slow ? out.slowBars : out.bars).add(x, H - h, BAR_W, h);
-      (slow ? out.slowCaps : out.caps).add(x, H - h, BAR_W, sizes.cap);
+      if (caps)
+        (slow ? out.slowCaps : out.caps).add(x, H - h, BAR_W, sizes.cap);
     }
     // Failed checks hang from the top rail, sized by their share of the
     // bucket but never smaller than a visible tick. A bucket with no

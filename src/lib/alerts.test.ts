@@ -1,120 +1,389 @@
-import { createHmac } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { describe, expect, it, vi } from "vitest";
 import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
-import {
-  alertMessage,
   buildAlertEmail,
-  clip,
-  describeAlert,
-  formatDuration,
-  RETRY_DELAYS_MS,
-  describeNotice,
-  describeVendor,
-  headerText,
-  refusalText,
+  destinationTarget,
+  pushoverPayload,
+  sendAlert,
   sendAlerts,
-  sendNotice,
-  sendVendorAlert,
   signWebhook,
   slackPayload,
-  webhookPayload,
+  teamsPayload,
+  telegramPayload,
+  type AlertDestination,
   type AlertEvent,
-  type Mail,
-  type NoticeEvent,
-  type VendorEvent,
+  type AlertKind,
 } from "./alerts";
-import type { Destination } from "./config";
-
-const NOW = 1_700_000_000_000;
-
-const BOT = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
-const USER_KEY = "uQiRzpo4DXghDmr9QzzfQu27cmVRsG";
-const APP_TOKEN = "azGDORePK8gMaC0QOYAMyEEuzJnyUi";
-const WORKFLOW =
-  "https://prod-12.westeurope.logic.azure.com:443/workflows/0a1b2c/triggers/manual/paths/invoke?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=s1g";
-
-const DOWN: AlertEvent = {
-  kind: "went-down",
-  site: "webhooks.cc",
-  monitor: "Redirector",
-  url: "https://go.webhooks.cc",
-  pageUrl: "https://status.webhooks.cc",
-  error: "timeout",
-  now: NOW,
-};
-
-describe("formatDuration", () => {
-  it("formats minutes and hours", () => {
-    expect(formatDuration(3 * 60_000)).toBe("3 min");
-    expect(formatDuration(125 * 60_000)).toBe("2 h 5 min");
-  });
-});
+import type { Mail } from "./mail";
 
 describe("buildAlertEmail", () => {
-  it("describes a down transition with the error and the page link", () => {
-    const { subject, text } = buildAlertEmail(DOWN);
-    expect(subject).toBe("webhooks.cc: Redirector is down");
-    expect(text).toContain("https://go.webhooks.cc");
+  it("describes a down transition with the error and a link to the page", () => {
+    const { subject, text } = buildAlertEmail({
+      page: "Acme",
+      monitor: "Redirector",
+      url: "https://go.acme.example",
+      pageUrl: "https://acme.example.net",
+      kind: "went-down",
+      error: "timeout",
+      now: 1_700_000_000_000,
+    });
+    expect(subject).toContain("Acme");
+    expect(subject).toContain("Redirector");
+    expect(subject).toContain("down");
+    expect(text).toContain("https://go.acme.example");
     expect(text).toContain("timeout");
-    expect(text).toContain("2023-11-14 22:13 UTC");
-    expect(text).toContain("https://status.webhooks.cc");
+    expect(text).toContain("Down since 14 Nov 22:13 UTC.");
+    expect(text).toContain("https://acme.example.net");
+  });
+
+  it("says where a failure was seen and sends the owner to the dashboard", () => {
+    const { text, html } = buildAlertEmail({
+      page: "Acme",
+      monitor: "Checkout",
+      url: "https://acme.example/pay",
+      pageUrl: "https://acme.example.net",
+      dashboardUrl: "https://example.net/app/p1",
+      seenFrom: ["Aarhus, Denmark", "Copenhagen, Denmark", "Aarhus, Denmark"],
+      kind: "went-down",
+      error: "timeout",
+      downSince: 1_700_000_000_000 - 60_000,
+      now: 1_700_000_000_000,
+    });
+    expect(text).toContain(
+      "Down since 14 Nov 22:12 UTC, seen from Aarhus and Copenhagen.",
+    );
+    expect(text).toContain("Open in the dashboard: https://example.net/app/p1");
+    expect(html).not.toContain("Open the status page");
+  });
+
+  it("names the regions it is down from, and those that get through", () => {
+    const base = {
+      page: "Acme",
+      monitor: "API",
+      url: "https://api.acme.example",
+      pageUrl: "https://acme.example.net",
+      error: "timeout",
+      downSince: 1_700_000_000_000 - 60_000,
+      now: 1_700_000_000_000,
+    };
+    const down = buildAlertEmail({
+      ...base,
+      kind: "went-down",
+      seenFrom: ["Ashburn, USA"],
+      regions: ["North America"],
+      everywhere: false,
+      regionsUp: ["Europe", "Asia"],
+    });
+    expect(down.subject).toBe("Acme: API is down from North America");
+    expect(down.text).toContain(
+      "API (https://api.acme.example) is failing from North America.",
+    );
+    expect(down.text).toContain("Europe and Asia get through.");
+    const spread = buildAlertEmail({
+      ...base,
+      kind: "down-changed",
+      regions: ["Europe", "North America", "Asia"],
+      everywhere: true,
+      regionsUp: [],
+    });
+    expect(spread.subject).toBe("Acme: API is down everywhere");
+    expect(spread.text).toContain("is failing from every region now.");
+    // Down from the only region there is: no region in the words.
+    const one = buildAlertEmail({
+      ...base,
+      kind: "went-down",
+      regions: ["Europe"],
+      everywhere: true,
+    });
+    expect(one.subject).toBe("Acme: API is down");
+  });
+
+  it("nudges about a quiet incident with a link to post an update", () => {
+    const { subject, text } = buildAlertEmail({
+      page: "Acme",
+      monitor: "Payments failing",
+      url: "",
+      pageUrl: "https://acme.example.net",
+      dashboardUrl: "https://example.net/app/p1/incidents/i1",
+      kind: "quiet-incident",
+      downSince: 1_700_000_000_000 - 75 * 60_000,
+      now: 1_700_000_000_000,
+    });
+    expect(subject).toBe("Acme: no update on Payments failing for 1 h 15 min");
+    expect(text).toContain(
+      "Its last update was posted 14 Nov 20:58 UTC, 1 h 15 min ago.",
+    );
+    expect(text).toContain(
+      "Post an update: https://example.net/app/p1/incidents/i1",
+    );
   });
 
   it("describes a recovery with the outage duration", () => {
+    const now = 1_700_000_000_000;
     const { subject, text } = buildAlertEmail({
-      ...DOWN,
+      page: "Acme",
+      monitor: "Main site",
+      url: "https://acme.example",
+      pageUrl: "https://acme.example.net",
       kind: "recovered",
-      downSince: NOW - 10 * 60_000,
+      downSince: now - 10 * 60_000,
+      now,
     });
     expect(subject).toContain("recovered");
     expect(text).toContain("10 min");
   });
+});
 
-  it("describes slowness with the response time and threshold", () => {
-    const { subject, lines } = describeAlert({
-      ...DOWN,
-      kind: "went-slow",
-      latencyMs: 1800,
-      thresholdMs: 1000,
+describe("sendAlert", () => {
+  const event = {
+    page: "Acme",
+    monitor: "c",
+    url: "https://example.com",
+    pageUrl: "https://acme.example.net",
+    kind: "went-down" as const,
+    error: "boom",
+    now: 0,
+  };
+
+  it("sends via the injected transport to the given address", async () => {
+    vi.stubEnv("MAIL_FROM_ALERTS", "alerts@example.net");
+    const send = vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+    await sendAlert("ops@example.com", event, send);
+    expect(send).toHaveBeenCalledOnce();
+    const mail = send.mock.calls[0][0];
+    expect(mail.from).toBe('"StatOSS alerts" <alerts@example.net>');
+    vi.unstubAllEnvs();
+    expect(mail.to).toBe("ops@example.com");
+    expect(mail.subject).toContain("down");
+  });
+
+  it("never throws when the transport fails", async () => {
+    const send = vi
+      .fn<(mail: Mail) => Promise<void>>()
+      .mockRejectedValue(new Error("smtp down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      sendAlert("ops@example.com", event, send),
+    ).resolves.toBeUndefined();
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it("posts to Slack, Discord and a signed webhook", async () => {
+    const send = vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+    const calls: Array<{
+      url: string;
+      body: string;
+      headers: Record<string, string>;
+    }> = [];
+    const fetchFn = vi.fn(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          body: String(init?.body),
+          headers: init?.headers as Record<string, string>,
+        });
+        return new Response("ok", { status: 200 });
+      },
+    ) as unknown as typeof fetch;
+    await sendAlerts(
+      [
+        { id: "s", kind: "slack", url: "https://hooks.slack.com/x" },
+        { id: "d", kind: "discord", url: "https://discord.com/api/webhooks/y" },
+        {
+          id: "w",
+          kind: "webhook",
+          url: "https://example.com/hook",
+          secret: "s3cret",
+        },
+      ],
+      event,
+      { send, fetch: fetchFn },
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(calls.map((c) => c.url)).toEqual([
+      "https://hooks.slack.com/x",
+      "https://discord.com/api/webhooks/y",
+      "https://example.com/hook",
+    ]);
+    expect(JSON.parse(calls[0].body)).toEqual(slackPayload(event));
+    expect(JSON.parse(calls[1].body).content).toContain("Acme: c is down");
+    const hook = JSON.parse(calls[2].body);
+    expect(hook).toMatchObject({
+      event: "went-down",
+      monitor: "c",
+      checkpoint: "c",
+      error: "boom",
+      regions: null,
+      everywhere: null,
     });
-    expect(subject).toContain("is slow");
-    expect(lines[1]).toBe(
-      "Response time: 1,800 ms, over the 1,000 ms threshold",
+    expect(calls[2].headers["x-statoss-signature"]).toBe(
+      signWebhook("s3cret", calls[2].body),
+    );
+    expect(calls[2].headers["x-statoss-event"]).toBe("went-down");
+  });
+
+  it("keeps sending the other channels when one fails", async () => {
+    const send = vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+    const fetchFn = vi.fn(
+      async () => new Response("nope", { status: 500 }),
+    ) as unknown as typeof fetch;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await sendAlerts(
+      [
+        { id: "e", kind: "email", to: "ops@example.com" },
+        { id: "s", kind: "slack", url: "https://hooks.slack.com/x" },
+      ],
+      event,
+      { send, fetch: fetchFn },
+    );
+    expect(send).toHaveBeenCalledOnce();
+    expect(errorSpy).toHaveBeenCalledOnce();
+    errorSpy.mockRestore();
+  });
+
+  it("reports which channels took the alert and why one did not", async () => {
+    const send = vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+    const fetchFn = vi.fn(
+      async () => new Response("nope", { status: 404 }),
+    ) as unknown as typeof fetch;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const results = await sendAlerts(
+      [
+        { id: "e", kind: "email", to: "ops@example.com" },
+        { id: "s", kind: "slack", url: "https://hooks.slack.com/x" },
+      ],
+      { ...event, kind: "test" },
+      { send, fetch: fetchFn },
+    );
+    expect(results).toEqual([
+      { destinationId: "e", channel: "email", ok: true },
+      {
+        destinationId: "s",
+        channel: "slack",
+        ok: false,
+        error: "hooks.slack.com answered 404",
+        refused: true,
+      },
+    ]);
+    expect(send.mock.calls[0][0].subject).toBe("Acme: test alert");
+    errorSpy.mockRestore();
+  });
+
+  it("opens and closes PagerDuty and Opsgenie by one key, and posts text to ntfy", async () => {
+    const send = vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+    const calls: Array<{
+      url: string;
+      body: string;
+      headers: Record<string, string>;
+    }> = [];
+    const fetchFn = vi.fn(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          body: String(init?.body),
+          headers: init?.headers as Record<string, string>,
+        });
+        return new Response("ok", { status: 202 });
+      },
+    ) as unknown as typeof fetch;
+    const channels = [
+      { id: "p", kind: "pagerduty", key: "pd-key" },
+      { id: "o", kind: "opsgenie", key: "og-key", eu: true },
+      { id: "n", kind: "ntfy", url: "https://ntfy.sh/acme", token: "tok" },
+    ] satisfies AlertDestination[];
+    const down = { ...event, monitorId: "m1" };
+    await sendAlerts(channels, down, { send, fetch: fetchFn });
+    expect(calls.map((c) => c.url)).toEqual([
+      "https://events.pagerduty.com/v2/enqueue",
+      "https://api.eu.opsgenie.com/v2/alerts",
+      "https://ntfy.sh/acme",
+    ]);
+    const pd = JSON.parse(calls[0].body);
+    expect(pd).toMatchObject({
+      routing_key: "pd-key",
+      event_action: "trigger",
+      dedup_key: "statoss:m1",
+      payload: { severity: "critical", summary: "Acme: c is down" },
+    });
+    const og = JSON.parse(calls[1].body);
+    expect(og).toMatchObject({ alias: "statoss:m1", priority: "P1" });
+    expect(calls[1].headers.authorization).toBe("GenieKey og-key");
+    expect(calls[2].headers).toMatchObject({
+      title: "Acme: c is down",
+      priority: "5",
+      tags: "rotating_light",
+      authorization: "Bearer tok",
+    });
+    expect(calls[2].body).toContain("is failing");
+
+    calls.length = 0;
+    await sendAlerts(
+      channels,
+      { ...down, kind: "recovered", downSince: down.now - 60_000 },
+      { send, fetch: fetchFn },
+    );
+    expect(JSON.parse(calls[0].body).event_action).toBe("resolve");
+    expect(calls[1].url).toBe(
+      "https://api.eu.opsgenie.com/v2/alerts/statoss%3Am1/close?identifierType=alias",
+    );
+
+    calls.length = 0;
+    await sendAlerts(
+      channels,
+      { ...down, kind: "test" },
+      { send, fetch: fetchFn },
+    );
+    // Channels run side by side, so only the order within each is fixed.
+    expect(calls.map((c) => c.url).sort()).toEqual(
+      [
+        "https://events.pagerduty.com/v2/enqueue",
+        "https://events.pagerduty.com/v2/enqueue",
+        "https://api.eu.opsgenie.com/v2/alerts",
+        "https://api.eu.opsgenie.com/v2/alerts/statoss%3Am1/close?identifierType=alias",
+        "https://ntfy.sh/acme",
+      ].sort(),
     );
   });
-
-  it("describes a repeat notice with how long it has been down", () => {
-    const { subject, lines } = describeAlert({
-      ...DOWN,
-      kind: "still-down",
-      downSince: NOW - 90 * 60_000,
-    });
-    expect(subject).toContain("still down");
-    expect(lines[0]).toContain("1 h 30 min");
-  });
 });
 
-describe("signWebhook", () => {
-  it("is an HMAC SHA-256 over the body", () => {
-    expect(webhookPayload(DOWN)).toMatchObject({
-      monitor: "Redirector",
-      checkpoint: "Redirector",
-    });
-    const body = JSON.stringify(webhookPayload(DOWN));
-    const expected = createHmac("sha256", "s3cret").update(body).digest("hex");
-    expect(signWebhook("s3cret", body)).toBe(`sha256=${expected}`);
-  });
-});
+const BOT = "110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw";
+const APP = "azGDORePK8gMaC0QOYAMyEEuzJnyUi";
+const USER = "uQiRzpo4DXghDmr9QzzfQu27cmVRsG";
+const WORKFLOW =
+  "https://prod-21.westeurope.logic.azure.com:443/workflows/0a1b/triggers/manual/paths/invoke?sig=x";
 
-function fakeFetch() {
+const down: AlertEvent = {
+  page: "Acme <Shop> & Co",
+  monitor: "API",
+  monitorId: "m1",
+  url: "https://api.acme.example/?a=1&b=2",
+  pageUrl: 'https://acme.example.net/?x="1"',
+  kind: "went-down",
+  error: "timeout <10s>",
+  now: 1_700_000_000_000,
+};
+
+const telegram = {
+  id: "t",
+  kind: "telegram",
+  chatId: "-1001234567890",
+  token: BOT,
+} satisfies AlertDestination;
+const pushover = {
+  id: "p",
+  kind: "pushover",
+  user: USER,
+  token: APP,
+  emergency: false,
+} satisfies AlertDestination;
+const teams = {
+  id: "m",
+  kind: "teams",
+  url: WORKFLOW,
+} satisfies AlertDestination;
+
+/** A fetch that answers every request alike and keeps what it was sent. */
+function recorder(answer: () => Response) {
   const calls: Array<{
     url: string;
     body: string;
@@ -127,920 +396,458 @@ function fakeFetch() {
         body: String(init?.body),
         headers: init?.headers as Record<string, string>,
       });
-      return new Response("ok", { status: 200 });
+      return answer();
     },
   ) as unknown as typeof fetch;
   return { calls, fetchFn };
 }
 
-describe("sendAlerts", () => {
-  it("emails with the configured sender to every email destination", async () => {
-    const send = vi.fn<(mail: Mail) => Promise<unknown>>().mockResolvedValue(1);
-    const { fetchFn } = fakeFetch();
-    const results = await sendAlerts(
-      [{ email: "a@example.com" }, { email: "b@example.com" }],
-      DOWN,
-      { send, from: "status@example.com", fetch: fetchFn },
-    );
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0][0]).toMatchObject({
-      from: "status@example.com",
-      to: "a@example.com",
-      subject: "webhooks.cc: Redirector is down",
+const send = () => vi.fn<(mail: Mail) => Promise<void>>().mockResolvedValue();
+
+describe("Telegram", () => {
+  it("sends the alert's words as HTML with every value escaped and the page linked", () => {
+    const body = telegramPayload(down, "-1001234567890");
+    expect(body).toMatchObject({
+      chat_id: "-1001234567890",
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
     });
-    expect(results.every((r) => r.ok)).toBe(true);
+    const text = body.text as string;
+    expect(text.split("\n")[0]).toBe(
+      "<b>Acme &lt;Shop&gt; &amp; Co: API is down</b>",
+    );
+    expect(text).toContain(
+      "API (https://api.acme.example/?a=1&amp;b=2) is failing.",
+    );
+    expect(text).toContain("Error: timeout &lt;10s&gt;");
+    expect(text.split("\n").at(-1)).toBe(
+      '<a href="https://acme.example.net/?x=&quot;1&quot;">Status page</a>',
+    );
+    expect(text).not.toMatch(/<(?!\/?b>|a href|\/a>)/);
   });
 
-  it("skips email destinations when there is no SMTP", async () => {
-    const { fetchFn } = fakeFetch();
-    const results = await sendAlerts([{ email: "a@example.com" }], DOWN, {
-      send: null,
-      from: "",
-      fetch: fetchFn,
-    });
-    expect(results).toEqual([]);
+  it("cuts a long alert to 4,096 characters, markup and all, without breaking an entity", () => {
+    const text = telegramPayload(
+      {
+        ...down,
+        monitor: "<&>".repeat(300),
+        error: "&".repeat(5000),
+      },
+      "-1",
+    ).text as string;
+    expect(text.length).toBeLessThanOrEqual(4096);
+    expect(text).toMatch(/<\/b>\n/);
+    expect(text).toMatch(/\u2026\n<a href="[^"]+">Status page<\/a>$/);
+    // Every & left is the start of an entity.
+    expect(text.replace(/&(amp|lt|gt|quot);/g, "")).not.toContain("&");
   });
 
-  it("posts to Slack, Discord and a signed webhook", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    await sendAlerts(
-      [
-        { slack: "https://hooks.slack.com/x" },
-        { discord: "https://discord.com/api/webhooks/y" },
-        { webhook: "https://example.com/hook", secret: "s3cret" },
-      ],
-      DOWN,
-      { send: null, from: "", fetch: fetchFn },
-    );
-    expect(calls.map((c) => c.url)).toEqual([
-      "https://hooks.slack.com/x",
-      "https://discord.com/api/webhooks/y",
-      "https://example.com/hook",
-    ]);
-    expect(JSON.parse(calls[0].body)).toEqual(slackPayload(DOWN));
-    expect(JSON.parse(calls[1].body).content).toContain(
-      "webhooks.cc: Redirector is down",
-    );
-    const hook = JSON.parse(calls[2].body);
-    expect(hook).toMatchObject({
-      event: "went-down",
-      site: "webhooks.cc",
-      monitor: "Redirector",
-      error: "timeout",
-      at: NOW,
+  it("posts through the owner's bot, and says what Telegram answered a refusal with", async () => {
+    const ok = recorder(() => Response.json({ ok: true }));
+    const [sent] = await sendAlerts([telegram], down, {
+      send: send(),
+      fetch: ok.fetchFn,
     });
-    expect(calls[2].headers["x-statoss-event"]).toBe("went-down");
-    expect(calls[2].headers["x-statoss-signature"]).toBe(
-      signWebhook("s3cret", calls[2].body),
+    expect(sent).toEqual({ destinationId: "t", channel: "telegram", ok: true });
+    expect(ok.calls[0].url).toBe(
+      `https://api.telegram.org/bot${BOT}/sendMessage`,
     );
-  });
+    expect(JSON.parse(ok.calls[0].body)).toEqual(
+      telegramPayload(down, "-1001234567890"),
+    );
 
-  it("reports each failure on its own and never throws", async () => {
-    const send = vi
-      .fn<(mail: Mail) => Promise<unknown>>()
-      .mockRejectedValue(new Error("smtp down"));
-    const fetchFn = vi.fn(
-      async () => new Response("nope", { status: 500 }),
-    ) as unknown as typeof fetch;
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const results = await sendAlerts(
-      [{ email: "a@example.com" }, { slack: "https://hooks.slack.com/x" }],
-      DOWN,
-      { send, from: "f", fetch: fetchFn },
+    const answers: Array<[number, string, boolean]> = [
+      [408, "Request Timeout", false],
+      [400, "Bad Request: chat not found", true],
+      [401, "Unauthorized", true],
+      [403, "Forbidden: bot was blocked by the user", true],
+      [429, "Too Many Requests: retry after 5", false],
+      [502, "Bad Gateway", false],
+    ];
+    for (const [status, description, refused] of answers) {
+      const no = recorder(() =>
+        Response.json(
+          { ok: false, error_code: status, description },
+          { status },
+        ),
+      );
+      const [r] = await sendAlerts([telegram], down, {
+        send: send(),
+        fetch: no.fetchFn,
+      });
+      expect(r).toEqual({
+        destinationId: "t",
+        channel: "telegram",
+        ok: false,
+        error: `api.telegram.org answered ${status}: ${description}`,
+        refused,
+      });
+    }
+    errorSpy.mockRestore();
+  });
+
+  it("never gives the token away, whatever the answer or the error says", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const echo = recorder(() =>
+      Response.json(
+        { ok: false, description: `Not Found: /bot${BOT}/sendMessage` },
+        { status: 404 },
+      ),
     );
-    expect(results).toEqual([
-      { channel: "email", ok: false, error: "smtp down" },
-      { channel: "slack", ok: false, error: "hooks.slack.com answered 500" },
-    ]);
-    expect(errorSpy).toHaveBeenCalledTimes(2);
+    const [said] = await sendAlerts([telegram], down, {
+      send: send(),
+      fetch: echo.fetchFn,
+    });
+    expect(said.error).toBe(
+      "api.telegram.org answered 404: Not Found: /bot[token]/sendMessage",
+    );
+    const thrown = vi.fn(async (url: string | URL | Request) => {
+      throw new Error(`connect failed for ${String(url)}`, {
+        cause: new Error(`socket for ${String(url)} closed`),
+      });
+    }) as unknown as typeof fetch;
+    const [failed] = await sendAlerts([telegram], down, {
+      send: send(),
+      fetch: thrown,
+    });
+    expect(failed.error).not.toContain(BOT);
+    expect(failed.error).toContain("[token]");
+    expect(failed.refused).toBe(false);
+    // What is logged carries no cause or stack with the URL in it.
+    const logged = JSON.stringify(
+      errorSpy.mock.calls.map((call) =>
+        call.map((v) =>
+          v instanceof Error
+            ? { message: v.message, stack: v.stack, cause: String(v.cause) }
+            : v,
+        ),
+      ),
+    );
+    expect(logged).not.toContain(BOT);
+    expect(destinationTarget(telegram)).toBe("chat -1001234567890");
+    expect(destinationTarget({ ...telegram, chatId: "@acme" })).toBe("@acme");
     errorSpy.mockRestore();
   });
 });
 
-describe("PagerDuty, Opsgenie and ntfy", () => {
-  it("opens on PagerDuty when a monitor goes down and resolves under the same key", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    const deps = { send: null, from: "", fetch: fetchFn };
-    await sendAlerts([{ pagerduty: "R0UT1NG" }], DOWN, deps);
-    await sendAlerts(
-      [{ pagerduty: "R0UT1NG" }],
-      { ...DOWN, kind: "recovered" },
-      deps,
-    );
-    expect(calls.map((c) => c.url)).toEqual([
-      "https://events.pagerduty.com/v2/enqueue",
-      "https://events.pagerduty.com/v2/enqueue",
-    ]);
-    const [open, close] = calls.map((c) => JSON.parse(c.body));
-    expect(open).toMatchObject({
-      routing_key: "R0UT1NG",
-      event_action: "trigger",
-      dedup_key: "statoss:webhooks.cc:Redirector",
-      payload: { severity: "critical", component: "Redirector" },
-    });
-    expect(close).toMatchObject({
-      event_action: "resolve",
-      dedup_key: "statoss:webhooks.cc:Redirector",
-    });
-  });
-
-  it("creates on Opsgenie and closes by alias, in the region named", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    const deps = { send: null, from: "", fetch: fetchFn };
-    const to = [{ opsgenie: "KEY", region: "eu" as const }];
-    await sendAlerts(to, { ...DOWN, kind: "went-slow" }, deps);
-    await sendAlerts(to, { ...DOWN, kind: "back-to-normal" }, deps);
-    expect(calls[0].url).toBe("https://api.eu.opsgenie.com/v2/alerts");
-    expect(calls[0].headers.authorization).toBe("GenieKey KEY");
-    expect(JSON.parse(calls[0].body)).toMatchObject({
-      alias: "statoss:webhooks.cc:Redirector:slow",
-      priority: "P3",
-    });
-    expect(calls[1].url).toBe(
-      "https://api.eu.opsgenie.com/v2/alerts/statoss%3Awebhooks.cc%3ARedirector%3Aslow/close?identifierType=alias",
-    );
-  });
-
-  it("posts plain text to ntfy with the title, priority and token as headers", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    await sendAlerts(
-      [{ ntfy: "https://ntfy.sh/mytopic", token: "tk_1" }],
-      DOWN,
-      { send: null, from: "", fetch: fetchFn },
-    );
-    expect(calls[0].url).toBe("https://ntfy.sh/mytopic");
-    expect(calls[0].headers).toMatchObject({
-      title: "webhooks.cc: Redirector is down",
-      priority: "5",
-      authorization: "Bearer tk_1",
-      click: "https://status.webhooks.cc",
-    });
-    expect(calls[0].body).toContain("is failing");
-  });
-});
-
-describe("a monitor that goes down from slow", () => {
-  it("closes its slow alert on a pager before opening the down one", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    const deps = { send: null, from: "", fetch: fetchFn };
-    const down = { ...DOWN, wasSlow: true };
-    await sendAlerts([{ pagerduty: "R0UT1NG" }], down, deps);
-    expect(calls.map((c) => JSON.parse(c.body))).toMatchObject([
-      {
-        event_action: "resolve",
-        dedup_key: "statoss:webhooks.cc:Redirector:slow",
-      },
-      { event_action: "trigger", dedup_key: "statoss:webhooks.cc:Redirector" },
-    ]);
-    calls.length = 0;
-    await sendAlerts([{ opsgenie: "KEY" }], down, deps);
-    expect(calls.map((c) => c.url)).toEqual([
-      "https://api.opsgenie.com/v2/alerts/statoss%3Awebhooks.cc%3ARedirector%3Aslow/close?identifierType=alias",
-      "https://api.opsgenie.com/v2/alerts",
-    ]);
-    calls.length = 0;
-    // A close that fails does not hold up the down alert.
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const flaky = vi.fn(
-      async (url: string | URL | Request, init?: RequestInit) =>
-        String(init?.body).includes('"resolve"')
-          ? new Response("no", { status: 500 })
-          : new Response("ok", { status: 202 }),
-    ) as unknown as typeof fetch;
-    const results = await sendAlerts([{ pagerduty: "R0UT1NG" }], down, {
-      send: null,
-      from: "",
-      fetch: flaky,
-    });
-    expect(results).toEqual([{ channel: "pagerduty", ok: true }]);
-    vi.restoreAllMocks();
-    // Without slowness before it, only the down alert.
-    await sendAlerts([{ pagerduty: "R0UT1NG" }], DOWN, deps);
-    expect(calls).toHaveLength(1);
-  });
-});
-
-describe("retries", () => {
-  function failing(times: number) {
-    let n = 0;
-    return vi.fn(async () =>
-      n++ < times
-        ? new Response("no", { status: 500 })
-        : new Response("ok", { status: 200 }),
-    ) as unknown as typeof fetch;
-  }
-
-  it("tries a failed send again after one, five and fifteen minutes, then gives up", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchFn = failing(99);
-    const queue: Array<[() => void, number]> = [];
-    const deps = {
-      send: null,
-      from: "",
-      fetch: fetchFn,
-      schedule: (task: () => void, ms: number) => void queue.push([task, ms]),
-    };
-    const first = await sendAlerts(
-      [{ slack: "https://hooks.slack.com/x" }],
-      DOWN,
-      deps,
-    );
-    expect(first).toEqual([
-      { channel: "slack", ok: false, error: "hooks.slack.com answered 500" },
-    ]);
-    const waits: number[] = [];
-    while (queue.length > 0) {
-      const [task, ms] = queue.shift()!;
-      waits.push(ms);
-      task();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
-    expect(waits).toEqual(RETRY_DELAYS_MS);
-    expect(fetchFn).toHaveBeenCalledTimes(4);
-    vi.restoreAllMocks();
-  });
-
-  it("stops retrying once a send gets through", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchFn = failing(1);
-    const queue: Array<() => void> = [];
-    await sendAlerts([{ slack: "https://hooks.slack.com/x" }], DOWN, {
-      send: null,
-      from: "",
-      fetch: fetchFn,
-      schedule: (task) => void queue.push(task),
-    });
-    queue.shift()!();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(queue).toHaveLength(0);
-    expect(fetchFn).toHaveBeenCalledTimes(2);
-    vi.restoreAllMocks();
-  });
-
-  it("drops a retry the monitor has overtaken", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchFn = failing(99);
-    const queue: Array<() => void> = [];
-    await sendAlerts(
-      [{ slack: "https://hooks.slack.com/x" }],
-      DOWN,
-      {
-        send: null,
-        from: "",
-        fetch: fetchFn,
-        schedule: (task) => void queue.push(task),
-      },
-      () => false,
-    );
-    queue.shift()!();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetchFn).toHaveBeenCalledTimes(1);
-    expect(queue).toHaveLength(0);
-    vi.restoreAllMocks();
-  });
-});
-
-describe("notices", () => {
-  const UPDATE: NoticeEvent = {
-    kind: "incident-update",
-    site: "webhooks.cc",
-    pageUrl: "https://status.webhooks.cc",
-    id: "2026-09-12-elevated-api-errors",
-    title: "Elevated API errors",
-    status: "Identified",
-    body: "A connection limit was reached.",
-    monitors: ["API"],
-    at: NOW,
-    now: NOW,
-  };
-
-  it("words an incident update and a maintenance window", () => {
-    expect(describeNotice(UPDATE)).toEqual({
-      subject: "webhooks.cc: Elevated API errors (Identified)",
-      lines: [
-        "A connection limit was reached.",
-        "Affects: API",
-        "Time: 2023-11-14 22:13 UTC",
-      ],
-    });
-    expect(
-      describeNotice({
-        ...UPDATE,
-        kind: "maintenance-scheduled",
-        title: "Database upgrade",
-        body: undefined,
-        monitors: [],
-        start: NOW,
-        end: NOW + 3_600_000,
-      }),
-    ).toEqual({
-      subject: "webhooks.cc: maintenance planned, Database upgrade",
-      lines: ["Window: 2023-11-14 22:13 UTC to 2023-11-14 23:13 UTC"],
-    });
-  });
-
-  it("goes to chat, mail and webhooks but pages nobody", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    const results = await sendNotice(
-      [
-        { slack: "https://hooks.slack.com/x" },
-        { pagerduty: "R0UT1NG" },
-        { opsgenie: "KEY" },
-        { webhook: "https://example.com/hook", secret: "s" },
-      ],
-      UPDATE,
-      { send: null, from: "", fetch: fetchFn },
-    );
-    expect(results.map((r) => r.channel)).toEqual(["slack", "webhook"]);
-    expect(calls[1].headers["x-statoss-event"]).toBe("incident-update");
-    expect(JSON.parse(calls[1].body)).toMatchObject({
-      event: "incident-update",
-      id: "2026-09-12-elevated-api-errors",
-      status: "Identified",
-      monitors: ["API"],
-    });
-  });
-});
-
-describe("vendor alerts", () => {
-  const OUTAGE: VendorEvent = {
-    kind: "vendor-changed",
-    site: "shop",
-    component: "GitHub Actions",
-    pageUrl: "https://status.shop.example",
-    vendor: {
-      name: "GitHub",
-      url: "https://www.githubstatus.com",
-      part: "Actions",
-      state: "major",
-      incidents: [
-        { name: "Delays in Actions runs", url: "https://stspg.io/abc" },
-      ],
-    },
-    since: NOW - 3_600_000,
-    stateSince: NOW,
-    now: NOW,
-  };
-
-  it("say what the vendor reports, with its open incidents", () => {
-    expect(describeVendor(OUTAGE)).toEqual({
-      subject: "shop: GitHub Actions reports an outage",
-      lines: [
-        "GitHub Actions reports an outage. GitHub Actions on shop shows it.",
-        "Delays in Actions runs: https://stspg.io/abc",
-        "Time: 2023-11-14 22:13 UTC",
-      ],
-    });
-    const whole = { ...OUTAGE.vendor, part: null };
-    expect(
-      describeVendor({ ...OUTAGE, vendor: { ...whole, state: "degraded" } })
-        .subject,
-    ).toBe("shop: GitHub reports trouble");
-    expect(
-      describeVendor({
-        ...OUTAGE,
-        vendor: { ...whole, state: "operational", incidents: [] },
-      }).lines,
-    ).toEqual([
-      "GitHub reports it working again, after 1 h. GitHub Actions on shop shows it.",
-      "Time: 2023-11-14 22:13 UTC",
-    ]);
-  });
-
-  it("go to mail, chat, ntfy, Telegram, Pushover and Teams, never to a pager or a webhook", async () => {
-    const { calls, fetchFn } = fakeFetch();
-    const send = vi.fn<(mail: Mail) => Promise<unknown>>().mockResolvedValue(1);
-    const results = await sendVendorAlert(
-      [
-        { email: "ops@example.com" },
-        { slack: "https://hooks.slack.com/x" },
-        { discord: "https://discord.com/api/webhooks/y" },
-        { ntfy: "https://ntfy.sh/ops" },
-        { telegram: "-1001234567890", token: BOT },
-        { pushover: USER_KEY, token: APP_TOKEN, emergency: true },
-        { teams: WORKFLOW },
-        { webhook: "https://example.com/hook", secret: "s" },
-        { pagerduty: "R0UT1NG" },
-        { opsgenie: "KEY" },
-      ],
-      OUTAGE,
-      { send, from: "status@example.com", fetch: fetchFn },
-    );
-    expect(results.map((r) => r.channel)).toEqual([
-      "email",
-      "slack",
-      "discord",
-      "ntfy",
-      "telegram",
-      "pushover",
-      "teams",
-    ]);
-    expect(send.mock.calls[0][0].subject).toBe(
-      "shop: GitHub Actions reports an outage",
-    );
-    expect(calls.map((c) => c.url)).toEqual([
-      "https://hooks.slack.com/x",
-      "https://discord.com/api/webhooks/y",
-      "https://ntfy.sh/ops",
-      `https://api.telegram.org/bot${BOT}/sendMessage`,
-      "https://api.pushover.net/1/messages.json",
-      WORKFLOW,
-    ]);
-    expect(calls[2].headers).toMatchObject({ priority: "3", tags: "cloud" });
-    // A vendor's outage is not yours: normal priority, never an emergency.
-    expect(new URLSearchParams(calls[4].body).get("priority")).toBe("0");
-  });
-});
-
-describe("headerText", () => {
-  it("keeps plain text, joins lines, and encodes the rest for ntfy", () => {
-    expect(headerText("shop: API is down")).toBe("shop: API is down");
-    expect(headerText("two\nlines")).toBe("two lines");
-    const encoded = headerText("Café: 接口 is down");
-    expect(encoded).toMatch(/^=\?UTF-8\?B\?[A-Za-z0-9+/=]+\?=$/);
-    expect(Buffer.from(encoded.slice(10, -2), "base64").toString("utf8")).toBe(
-      "Café: 接口 is down",
-    );
-    // What fetch would have refused goes through as a header now.
-    expect(() => new Headers({ title: encoded })).not.toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Telegram, Pushover and Teams, against a local server that answers as each
-// API does, refusals included. fetch is the real one, with the services'
-// hosts sent to the local server.
-
-interface Received {
-  path: string;
-  type: string;
-  body: string;
-}
-
-describe("Telegram, Pushover and Teams", () => {
-  let server: Server;
-  let base = "";
-  const received: Received[] = [];
-
-  /** Telegram's Bot API: one good token, and chats that each fail a way. */
-  function telegram(path: string, body: string): [number, unknown] {
-    const token = /^\/bot([^/]+)\/sendMessage$/.exec(path)?.[1];
-    if (token === undefined)
-      return [404, { ok: false, description: "Not Found" }];
-    if (token !== BOT)
-      return [401, { ok: false, error_code: 401, description: "Unauthorized" }];
-    const chat = String(JSON.parse(body).chat_id);
-    const fail = (
-      code: number,
-      description: string,
-      more = {},
-    ): [number, unknown] => [
-      code,
-      { ok: false, error_code: code, description, ...more },
-    ];
-    switch (chat) {
-      case "-404":
-        return fail(400, "Bad Request: chat not found");
-      case "-403":
-        return fail(403, "Forbidden: bot was blocked by the user");
-      case "-77":
-        return fail(
-          400,
-          "Bad Request: group chat was upgraded to a supergroup chat",
-          { parameters: { migrate_to_chat_id: -1001234567890 } },
-        );
-      case "-429":
-        return fail(429, "Too Many Requests: retry after 5", {
-          parameters: { retry_after: 5 },
-        });
-      case "-500":
-        return fail(500, "Internal Server Error");
-      default:
-        return [200, { ok: true, result: { message_id: 1 } }];
-    }
-  }
-
-  /** Pushover's messages API, which takes form fields. */
-  function pushover(body: string): [number, unknown] {
-    const form = new URLSearchParams(body);
-    if (form.get("token") !== APP_TOKEN)
-      return [
-        400,
-        {
-          token: "invalid",
-          errors: ["application token is invalid"],
-          status: 0,
-        },
-      ];
-    if (form.get("user") !== USER_KEY)
-      return [
-        400,
-        {
-          user: "invalid",
-          errors: [
-            "user identifier is not a valid user, group, or subscribed user key",
-          ],
-          status: 0,
-        },
-      ];
-    return [200, { status: 1, request: "r1" }];
-  }
-
-  /** A Teams workflow: one that runs, one deleted, one busy, one down. */
-  function teams(path: string): [number, unknown] {
-    if (path.includes("/workflows/gone/"))
-      return [
-        404,
-        {
-          error: {
-            code: "WorkflowNotFound",
-            message: "The workflow 'gone' could not be found.",
-          },
-        },
-      ];
-    if (path.includes("/workflows/busy/"))
-      return [
-        429,
-        {
-          error: {
-            code: "WorkflowRequestsThrottled",
-            message: "Rate limit is exceeded.",
-          },
-        },
-      ];
-    if (path.includes("/workflows/down/"))
-      return [502, "<html><body>Bad Gateway</body></html>"];
-    return [202, ""];
-  }
-
-  beforeAll(async () => {
-    server = createServer((req, res) => {
-      let body = "";
-      req.on("data", (chunk) => (body += chunk));
-      req.on("end", () => {
-        const path = req.url ?? "";
-        received.push({ path, type: req.headers["content-type"] ?? "", body });
-        const [status, out] = path.startsWith("/bot")
-          ? telegram(path, body)
-          : path === "/1/messages.json"
-            ? pushover(body)
-            : teams(path);
-        res
-          .writeHead(status, { "content-type": "application/json" })
-          .end(typeof out === "string" ? out : JSON.stringify(out));
-      });
-    });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error("no port");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterAll(() => {
-    server.close();
-  });
-
-  beforeEach(() => {
-    received.length = 0;
-    vi.restoreAllMocks();
-  });
-
-  const viaLocal = ((input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    return fetch(`${base}${url.pathname}${url.search}`, init);
-  }) as typeof fetch;
-
-  function deps(queue?: Array<() => void>) {
-    return {
-      send: null,
-      from: "",
-      fetch: viaLocal,
-      ...(queue
-        ? { schedule: (task: () => void) => void queue.push(task) }
-        : {}),
-    };
-  }
-
-  const TO: Destination[] = [
-    { telegram: "-1001234567890", token: BOT },
-    { pushover: USER_KEY, token: APP_TOKEN },
-    { teams: WORKFLOW },
+describe("Pushover", () => {
+  const ALL: AlertKind[] = [
+    "went-down",
+    "down-changed",
+    "still-down",
+    "recovered",
+    "went-slow",
+    "back-to-normal",
+    "test",
+    "quiet-incident",
+    "vendor-changed",
   ];
 
-  it("sends Telegram the same words as the other channels, escaped, with the page", async () => {
-    const event = {
-      ...DOWN,
-      monitor: "API <v2> & co",
-      error: 'HTTP 503 "busy"',
-    };
-    const results = await sendAlerts([TO[0]], event, deps());
-    expect(results).toEqual([{ channel: "telegram", ok: true }]);
-    expect(received[0].path).toBe(`/bot${BOT}/sendMessage`);
-    expect(received[0].type).toBe("application/json");
-    const { subject, lines } = describeAlert(event);
-    const sent = JSON.parse(received[0].body);
-    expect(sent).toEqual({
-      chat_id: "-1001234567890",
-      text: [
-        "<b>webhooks.cc: API &lt;v2&gt; &amp; co is down</b>",
-        "API &lt;v2&gt; &amp; co (https://go.webhooks.cc) is failing.",
-        "Error: HTTP 503 &quot;busy&quot;",
-        "Time: 2023-11-14 22:13 UTC",
-        "Status page: https://status.webhooks.cc",
-      ].join("\n"),
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
+  it("sends down alerts at high priority and the rest at normal", () => {
+    const priorities = ALL.map(
+      (kind) => pushoverPayload({ ...down, kind }, pushover).priority,
+    );
+    expect(Object.fromEntries(ALL.map((k, i) => [k, priorities[i]]))).toEqual({
+      "went-down": "1",
+      "down-changed": "1",
+      "still-down": "1",
+      recovered: "0",
+      "went-slow": "0",
+      "back-to-normal": "0",
+      test: "0",
+      "quiet-incident": "0",
+      "vendor-changed": "0",
     });
-    expect(subject).toBe("webhooks.cc: API <v2> & co is down");
-    expect(lines).toHaveLength(3);
-  });
-
-  it("sends Pushover a down alert at priority 1, and the rest at 0", async () => {
-    const kinds: AlertEvent["kind"][] = [
-      "went-down",
-      "still-down",
-      "went-slow",
-      "back-to-normal",
-      "recovered",
-    ];
-    for (const kind of kinds)
-      await sendAlerts(
-        [TO[1]],
-        { ...DOWN, kind, downSince: NOW - 60_000 },
-        deps(),
-      );
-    const forms = received.map((r) => new URLSearchParams(r.body));
-    expect(received[0].type).toBe("application/x-www-form-urlencoded");
-    expect(forms.map((f) => f.get("priority"))).toEqual([
-      "1",
-      "1",
-      "0",
-      "0",
-      "0",
-    ]);
-    expect(Object.fromEntries(forms[0])).toEqual({
-      token: APP_TOKEN,
-      user: USER_KEY,
-      title: "webhooks.cc: Redirector is down",
-      message: [
-        "Redirector (https://go.webhooks.cc) is failing.",
-        "Error: timeout",
-        "Time: 2023-11-14 22:13 UTC",
-      ].join("\n"),
-      url: "https://status.webhooks.cc",
+    expect(pushoverPayload(down, pushover)).toEqual({
+      token: APP,
+      user: USER,
+      title: "Acme <Shop> & Co: API is down",
+      message: expect.stringContaining("Error: timeout <10s>"),
+      url: down.pageUrl,
       url_title: "Status page",
       priority: "1",
     });
-    expect(forms.some((f) => f.has("retry") || f.has("expire"))).toBe(false);
   });
 
-  it("sends Pushover a down alert as an emergency when asked, and only that", async () => {
-    const to = [{ ...TO[1], emergency: true }];
-    for (const kind of ["went-down", "still-down", "recovered"] as const)
-      await sendAlerts(to, { ...DOWN, kind, downSince: NOW - 60_000 }, deps());
-    const forms = received.map((r) =>
-      Object.fromEntries(new URLSearchParams(r.body)),
-    );
-    expect(forms[0]).toMatchObject({
+  it("repeats the down alert every minute for three hours when it is to be acknowledged", () => {
+    const urgent = { ...pushover, emergency: true };
+    expect(pushoverPayload(down, urgent)).toMatchObject({
       priority: "2",
       retry: "60",
       expire: "10800",
+      tags: "statoss-m1",
     });
-    expect(forms[1].priority).toBe("1");
-    expect(forms[2].priority).toBe("0");
-    expect(forms.slice(1).some((f) => "retry" in f || "expire" in f)).toBe(
-      false,
-    );
+    // The emergency is already repeating: later notices stay at high.
+    for (const kind of ["down-changed", "still-down"] as const) {
+      const body = pushoverPayload({ ...down, kind }, urgent);
+      expect(body.priority).toBe("1");
+      expect(body).not.toHaveProperty("retry");
+    }
+    for (const kind of ALL.filter((k) => !k.includes("down"))) {
+      const body = pushoverPayload({ ...down, kind }, urgent);
+      expect(body.priority).toBe("0");
+      expect(body).not.toHaveProperty("retry");
+    }
   });
 
-  it("sends Teams one Adaptive Card with the words as text runs and the page as a button", async () => {
-    const results = await sendAlerts([TO[2]], DOWN, deps());
-    expect(results).toEqual([{ channel: "teams", ok: true }]);
-    expect(received[0].path).toBe(
-      "/workflows/0a1b2c/triggers/manual/paths/invoke?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=s1g",
-    );
-    const sent = JSON.parse(received[0].body);
-    expect(sent.type).toBe("message");
-    expect(sent.attachments).toHaveLength(1);
-    const card = sent.attachments[0];
-    expect(card.contentType).toBe("application/vnd.microsoft.card.adaptive");
-    expect(card.content.type).toBe("AdaptiveCard");
-    expect(
-      card.content.body.map(
-        (b: { inlines: Array<{ text: string }> }) => b.inlines[0].text,
-      ),
-    ).toEqual([
-      "webhooks.cc: Redirector is down",
-      "Redirector (https://go.webhooks.cc) is failing.",
-      "Error: timeout",
-      "Time: 2023-11-14 22:13 UTC",
-    ]);
-    expect(card.content.actions).toEqual([
-      {
-        type: "Action.OpenUrl",
-        title: "Status page",
-        url: "https://status.webhooks.cc",
-      },
-    ]);
-  });
-
-  it("get incident updates and maintenance notices, as Slack and Discord do", async () => {
-    const notice: NoticeEvent = {
-      kind: "maintenance-started",
-      site: "webhooks.cc",
-      pageUrl: "https://status.webhooks.cc",
-      id: "db",
-      title: "Database upgrade",
-      monitors: [],
-      start: NOW,
-      end: NOW + 3_600_000,
-      at: NOW,
-      now: NOW,
+  it("cuts long text to Pushover's limits, and the cut alert is still sent", async () => {
+    const event = {
+      ...down,
+      monitor: "m".repeat(400),
+      error: `${"e".repeat(1100)}\u{1F600}${"e".repeat(900)}`,
+      pageUrl: `https://acme.example.net/${"p".repeat(600)}`,
     };
-    const results = await sendNotice(TO, notice, deps());
-    expect(results.map((r) => [r.channel, r.ok])).toEqual([
-      ["telegram", true],
-      ["pushover", true],
-      ["teams", true],
+    const long = pushoverPayload(event, pushover);
+    expect(long.title.length).toBe(250);
+    expect(long.title.endsWith("\u2026")).toBe(true);
+    expect(long.message.length).toBeLessThanOrEqual(1024);
+    expect(long.url.length).toBe(512);
+    const ok = recorder(() => Response.json({ status: 1 }));
+    const [r] = await sendAlerts([pushover], event, {
+      send: send(),
+      fetch: ok.fetchFn,
+    });
+    expect(r.ok).toBe(true);
+    expect(new URLSearchParams(ok.calls[0].body).get("message")).toBe(
+      long.message,
+    );
+  });
+
+  it("posts a form, cancels the repeats on recovery, and says which field was refused", async () => {
+    const ok = recorder(() => Response.json({ status: 1, request: "r" }));
+    const urgent = { ...pushover, emergency: true };
+    await sendAlerts([urgent], down, { send: send(), fetch: ok.fetchFn });
+    expect(ok.calls[0].url).toBe("https://api.pushover.net/1/messages.json");
+    expect(ok.calls[0].headers["content-type"]).toBe(
+      "application/x-www-form-urlencoded",
+    );
+    expect(Object.fromEntries(new URLSearchParams(ok.calls[0].body))).toEqual(
+      pushoverPayload(down, urgent),
+    );
+    ok.calls.length = 0;
+    await sendAlerts(
+      [urgent],
+      { ...down, kind: "recovered", downSince: down.now - 60_000 },
+      { send: send(), fetch: ok.fetchFn },
+    );
+    expect(ok.calls.map((c) => c.url)).toEqual([
+      "https://api.pushover.net/1/messages.json",
+      "https://api.pushover.net/1/receipts/cancel_by_tag/statoss-m1.json",
     ]);
-    expect(JSON.parse(received[0].body).text).toContain(
-      "maintenance started, Database upgrade",
+    expect(ok.calls[1].body).toBe(`token=${APP}`);
+    // Without the repeat there is nothing to cancel.
+    ok.calls.length = 0;
+    await sendAlerts(
+      [pushover],
+      { ...down, kind: "recovered" },
+      { send: send(), fetch: ok.fetchFn },
     );
-    expect(new URLSearchParams(received[1].body).get("priority")).toBe("0");
-  });
+    expect(ok.calls).toHaveLength(1);
 
-  it("keeps a long update inside Telegram's and Pushover's limits", async () => {
-    const long = "word ".repeat(2000);
-    await sendNotice(
-      TO.slice(0, 2),
-      {
-        kind: "incident-update",
-        site: "webhooks.cc",
-        pageUrl: "https://status.webhooks.cc",
-        id: "x",
-        title: "Long",
-        status: "Identified",
-        body: long,
-        monitors: [],
-        at: NOW,
-        now: NOW,
-      },
-      deps(),
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const answers: Array<[number, Record<string, unknown>, string, boolean]> = [
+      [
+        400,
+        { token: "invalid", errors: ["application token is invalid"] },
+        "api.pushover.net answered 400: application token is invalid",
+        true,
+      ],
+      [
+        400,
+        { user: "invalid", errors: ["user identifier is not valid"] },
+        "api.pushover.net answered 400: user key is invalid",
+        true,
+      ],
+      [429, {}, "api.pushover.net answered 429", false],
+      [500, {}, "api.pushover.net answered 500", false],
+    ];
+    for (const [status, body, error, refused] of answers) {
+      const no = recorder(() => Response.json(body, { status }));
+      const [r] = await sendAlerts([pushover], down, {
+        send: send(),
+        fetch: no.fetchFn,
+      });
+      expect(r).toMatchObject({ ok: false, error, refused });
+      expect(r.error).not.toContain(APP);
+    }
+    errorSpy.mockRestore();
+    expect(destinationTarget(pushover)).toBe(
+      `user key ending ${USER.slice(-4)}`,
     );
-    const text: string = JSON.parse(received[0].body).text;
-    const shown = text.replace(/<\/?b>/g, "").replace(/&amp;/g, "&");
-    expect(shown.length).toBeLessThanOrEqual(4096);
-    expect(text).toContain("…");
-    expect(text.endsWith("Status page: https://status.webhooks.cc")).toBe(true);
-    const message = new URLSearchParams(received[1].body).get("message") ?? "";
-    expect(message.length).toBe(1024);
-    expect(message.endsWith("…")).toBe(true);
-  });
-
-  it("stays inside the limits when the page's address is very long", async () => {
-    const pageUrl = `https://status.example.com/${"p".repeat(5000)}`;
-    await sendAlerts(TO.slice(0, 2), { ...DOWN, pageUrl }, deps());
-    const text: string = JSON.parse(received[0].body).text;
-    expect(text.replace(/<\/?b>/g, "").length).toBeLessThanOrEqual(4096);
-    expect(text).toContain("is failing.");
-    const form = new URLSearchParams(received[1].body);
-    expect(form.has("url")).toBe(false);
-    expect(form.has("url_title")).toBe(false);
-  });
-
-  it.each([
-    [
-      { telegram: "-404", token: BOT },
-      "api.telegram.org answered 400: Bad Request: chat not found. Check the chat id, and that the bot is in the chat and may post there.",
-    ],
-    [
-      { telegram: "-403", token: BOT },
-      "api.telegram.org answered 403: Forbidden: bot was blocked by the user. Add the bot to the chat again, or unblock it.",
-    ],
-    [
-      {
-        telegram: "-1001234567890",
-        token: "123456789:wrongwrongwrongwrongwrong",
-      },
-      "api.telegram.org answered 401: Unauthorized. Check the bot token.",
-    ],
-    [
-      { telegram: "-77", token: BOT },
-      "api.telegram.org answered 400: Bad Request: group chat was upgraded to a supergroup chat; the chat id is now -1001234567890. Check the chat id, and that the bot is in the chat and may post there.",
-    ],
-    [
-      { pushover: "x".repeat(30), token: APP_TOKEN },
-      "api.pushover.net answered 400: user identifier is not a valid user, group, or subscribed user key. Check the user key and the application token.",
-    ],
-    [
-      { pushover: USER_KEY, token: "y".repeat(30) },
-      "api.pushover.net answered 400: application token is invalid. Check the user key and the application token.",
-    ],
-    [
-      { teams: WORKFLOW.replace("0a1b2c", "gone") },
-      "prod-12.westeurope.logic.azure.com answered 404: The workflow 'gone' could not be found. Check the workflow URL, and that the workflow is turned on.",
-    ],
-  ] as Array<[Destination, string]>)(
-    "does not retry a setup that is wrong, and says why: %o",
-    async (to, reason) => {
-      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-      const queue: Array<() => void> = [];
-      const [result] = await sendAlerts([to], DOWN, deps(queue));
-      expect(result).toMatchObject({ ok: false, error: reason });
-      expect(queue).toHaveLength(0);
-      expect(errors).toHaveBeenCalledWith(
-        expect.stringContaining(
-          `refused "webhooks.cc: Redirector is down", not trying again: ${reason}`,
-        ),
-      );
-      // The bot token is in Telegram's address, and never in the log.
-      expect(errors.mock.calls.flat().join(" ")).not.toContain(
-        BOT.split(":")[1],
-      );
-    },
-  );
-
-  it.each([
-    [
-      { telegram: "-429", token: BOT },
-      "api.telegram.org answered 429: Too Many Requests: retry after 5",
-    ],
-    [
-      { telegram: "-500", token: BOT },
-      "api.telegram.org answered 500: Internal Server Error",
-    ],
-    [
-      { teams: WORKFLOW.replace("0a1b2c", "busy") },
-      "prod-12.westeurope.logic.azure.com answered 429: Rate limit is exceeded.",
-    ],
-    [
-      { teams: WORKFLOW.replace("0a1b2c", "down") },
-      "prod-12.westeurope.logic.azure.com answered 502",
-    ],
-  ] as Array<[Destination, string]>)(
-    "retries too many requests and server errors: %o",
-    async (to, reason) => {
-      vi.spyOn(console, "error").mockImplementation(() => {});
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      const queue: Array<() => void> = [];
-      const [result] = await sendAlerts([to], DOWN, deps(queue));
-      expect(result).toMatchObject({ ok: false, error: reason });
-      expect(queue).toHaveLength(1);
-    },
-  );
-
-  it("stops retrying when a retry finds the setup wrong", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const queue: Array<() => void> = [];
-    let n = 0;
-    // A server error first, then the bot is blocked.
-    const flaky = ((input: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body));
-      body.chat_id = n++ === 0 ? "-500" : "-403";
-      return viaLocal(input, { ...init, body: JSON.stringify(body) });
-    }) as typeof fetch;
-    await sendAlerts([TO[0]], DOWN, { ...deps(queue), fetch: flaky });
-    expect(queue).toHaveLength(1);
-    queue.shift()!();
-    await vi.waitFor(() => expect(received).toHaveLength(2));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(queue).toHaveLength(0);
   });
 });
 
-describe("refusalText", () => {
-  it("reads each API's reason, and no HTML page", () => {
-    expect(refusalText('{"ok":false,"description":"Unauthorized"}')).toBe(
-      "Unauthorized",
+describe("Microsoft Teams", () => {
+  it("posts the alert as an Adaptive Card with a link to the page", async () => {
+    const card = teamsPayload(down) as {
+      attachments: Array<{
+        content: {
+          body: Array<{ inlines: Array<{ text: string; weight?: string }> }>;
+          actions: Array<{ type: string; title: string; url: string }>;
+        };
+      }>;
+    };
+    const content = card.attachments[0].content;
+    expect(content.body[0].inlines[0]).toMatchObject({
+      text: "Acme <Shop> & Co: API is down",
+      weight: "Bolder",
+    });
+    expect(content.body.map((b) => b.inlines[0].text)).toContain(
+      "Error: timeout <10s>",
     );
-    expect(refusalText('{"errors":["a","b"],"status":0}')).toBe("a; b");
-    expect(refusalText('{"error":{"message":"Gone."}}')).toBe("Gone.");
-    expect(refusalText("Bad payload received")).toBe("Bad payload received");
-    expect(refusalText("<html><body>502</body></html>")).toBe("");
-    expect(refusalText("")).toBe("");
-    expect(refusalText("null")).toBe("");
+    expect(content.actions).toEqual([
+      { type: "Action.OpenUrl", title: "Status page", url: down.pageUrl },
+    ]);
+
+    const ok = recorder(() => new Response(null, { status: 202 }));
+    const [r] = await sendAlerts([teams], down, {
+      send: send(),
+      fetch: ok.fetchFn,
+    });
+    expect(r.ok).toBe(true);
+    expect(ok.calls[0].url).toBe(WORKFLOW);
+    expect(JSON.parse(ok.calls[0].body)).toEqual(teamsPayload(down));
+    expect(destinationTarget(teams)).toBe("prod-21.westeurope.logic.azure.com");
+  });
+
+  it("is refused for good when the workflow is gone, and tried again on a 5xx", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const [status, refused] of [
+      [404, true],
+      [401, true],
+      [408, false],
+      [429, false],
+      [503, false],
+    ] as const) {
+      const no = recorder(() => new Response("no", { status }));
+      const [r] = await sendAlerts([teams], down, {
+        send: send(),
+        fetch: no.fetchFn,
+      });
+      expect(r).toMatchObject({
+        ok: false,
+        error: `prod-21.westeurope.logic.azure.com answered ${status}`,
+        refused,
+      });
+    }
+    errorSpy.mockRestore();
   });
 });
 
-describe("clip", () => {
-  it("keeps short text and cuts long text without halving a character", () => {
-    expect(clip("short", 10)).toBe("short");
-    expect(clip("abcdef", 4)).toBe("abc…");
-    expect(clip("abcdef", 1)).toBe("…");
-    expect(clip("abcdef", 0)).toBe("");
-    expect(clip("abcdef", -5)).toBe("");
-    const cut = clip(`ab${"😀".repeat(3)}`, 4);
-    expect(cut).toBe("ab…");
-    expect(alertMessage(DOWN).pushover).toEqual({
-      priority: 1,
-      emergency: true,
+describe("on-call alerts from sources", () => {
+  const T = Date.UTC(2026, 9, 5, 12);
+  const base: AlertEvent = {
+    kind: "alert-triggered",
+    page: "Acme",
+    monitor: "Database is down",
+    url: "",
+    pageUrl: "https://acme.example.net",
+    dashboardUrl: "https://example.net/app/p1/alerts/a1",
+    alertId: "a1",
+    alert: {
+      number: 7,
+      severity: "error",
+      summary: "Database is down",
+      source: "Grafana prod",
+      affected: "db1.acme.internal",
+      detail: ["Primary unreachable"],
+      openedAt: T,
+    },
+    actions: {
+      acknowledge: "https://example.net/alerts/act/ack-token",
+      resolve: "https://example.net/alerts/act/resolve-token",
+    },
+    pushoverCallback: "https://example.net/api/alerts/pushover/cb-token",
+    now: T,
+  };
+
+  it("mails the alert with Acknowledge as the button and Resolve beside it", () => {
+    const { subject, text, html } = buildAlertEmail(base);
+    expect(subject).toBe("Acme: Database is down");
+    expect(text).toContain("Error alert #7 from Grafana prod.");
+    expect(text).toContain("Affected: db1.acme.internal");
+    expect(text).toContain("Primary unreachable");
+    expect(text).toContain(
+      "Acknowledge: https://example.net/alerts/act/ack-token",
+    );
+    expect(text).toContain(
+      "Resolve: https://example.net/alerts/act/resolve-token",
+    );
+    expect(text).toContain(
+      "Open in the dashboard: https://example.net/app/p1/alerts/a1",
+    );
+    expect(html).toContain(">Acknowledge</a>");
+  });
+
+  it("words the repeat and the resolution", () => {
+    const repeat = buildAlertEmail({
+      ...base,
+      kind: "alert-repeat",
+      now: T + 15 * 60_000,
+    });
+    expect(repeat.subject).toBe("Acme: not acknowledged: Database is down");
+    expect(repeat.text).toContain(
+      "has been open for 15 min and nobody has acknowledged it.",
+    );
+    const done = buildAlertEmail({
+      ...base,
+      kind: "alert-resolved",
+      alert: { ...base.alert!, resolvedBy: "Ana in the dashboard" },
+      actions: undefined,
+      now: T + 3_600_000,
+    });
+    expect(done.subject).toBe("Acme: resolved: Database is down");
+    expect(done.text).toContain(
+      "Alert #7 from Grafana prod was resolved by Ana in the dashboard after 1 h.",
+    );
+    expect(done.text).not.toContain("Acknowledge");
+  });
+
+  it("pages Pushover at emergency priority with the callback and the alert's own tag", () => {
+    const d = { user: "u".repeat(30), token: "t".repeat(30), emergency: true };
+    expect(pushoverPayload(base, d)).toMatchObject({
+      priority: "2",
+      tags: "statoss-alert-a1",
+      callback: "https://example.net/api/alerts/pushover/cb-token",
+    });
+    expect(pushoverPayload(base, { ...d, emergency: false }).priority).toBe(
+      "1",
+    );
+    const info = {
+      ...base,
+      alert: { ...base.alert!, severity: "info" as const },
+    };
+    expect(pushoverPayload(info, d).priority).toBe("0");
+    expect(pushoverPayload({ ...base, kind: "alert-repeat" }, d).priority).toBe(
+      "1",
+    );
+  });
+
+  it("forwards to PagerDuty and Opsgenie under the alert's own key, at its severity", async () => {
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchFn = vi.fn(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        posted.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+        return new Response("{}", { status: 202 });
+      },
+    );
+    await sendAlerts(
+      [
+        { id: "pd", kind: "pagerduty", key: "k".repeat(32) },
+        { id: "og", kind: "opsgenie", key: "g", eu: false },
+      ],
+      base,
+      { send: vi.fn(), fetch: fetchFn as unknown as typeof fetch },
+    );
+    expect(posted[0].body).toMatchObject({
+      event_action: "trigger",
+      dedup_key: "statoss:alert:a1",
+      payload: { severity: "error", summary: "Acme: Database is down" },
+    });
+    expect(posted[1].body).toMatchObject({
+      alias: "statoss:alert:a1",
+      priority: "P2",
     });
   });
 });

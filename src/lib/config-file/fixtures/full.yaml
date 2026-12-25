@@ -1,0 +1,103 @@
+# Every key the 0.5 configuration documented, in use.
+checkIntervalSeconds: 60
+retentionDays: 45
+
+alerts:
+  smtp:
+    host: smtp.example.com
+    port: 587
+    user: smtp-user@example.com
+    from: status@example.com
+    to: ops@example.com
+  to:
+    - email: alerts@example.com
+    - slack: https://hooks.slack.com/services/T000/B000/XXXX
+    - discord: https://discord.com/api/webhooks/1/abc
+    - webhook: https://example.com/hook
+      secret: ${WEBHOOK_SECRET}
+    - pagerduty: 0123456789abcdef0123456789abcdef
+    - opsgenie: 01234567-89ab-cdef-0123-456789abcdef
+      region: eu
+    - ntfy: https://ntfy.sh/my-topic
+      token: tk_example
+    - telegram: -1001234567890
+      token: 123456789:AAH4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    - pushover: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      token: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      emergency: true
+    - teams: https://prod-1.westeurope.logic.azure.com/workflows/abc/triggers/manual
+  updates: true
+  vendors: true
+  repeatMinutes: 15
+
+sites:
+  - name: example.com
+    host: status.example.com
+    url: https://status.example.com
+    description: Everything example.com runs for its customers.
+    logo: logo.svg
+    accent: "#6D2A7A"
+    theme: dark
+    supportUrl: mailto:help@example.com
+    timezone: Europe/Copenhagen
+    noindex: true
+    defaultRange: 7d
+    foldGroups: true
+    password: ${STATUS_PASSWORD}
+    embedKey: embed-key-1
+    uptimeTarget: 99.9
+    monitors:
+      - name: Main site
+        url: https://example.com
+        group: Web
+        slowThresholdMs: 1500
+        intervalSeconds: 300
+      - name: API health
+        url: https://api.example.com/health
+        group: API
+        method: POST
+        headers:
+          Accept: application/json
+        body: '{"ping": true}'
+        expectStatus: 201
+        keyword: error
+        keywordMode: absent
+      - { name: Database, type: tcp, host: db.example.com, port: 5432 }
+      - name: Mail records
+        type: dns
+        host: example.com
+        record: MX
+        expect: mail.example.com
+      - { name: Router, type: ping, host: 192.0.2.1 }
+      - { name: Certificate, type: certificate, host: example.com }
+      - { name: Domain, type: domain, host: example.com, warnDays: 20 }
+      - name: Nightly backup
+        type: heartbeat
+        token: backup-token-1
+        intervalSeconds: 86400
+    components:
+      - name: Mobile app
+        group: Apps
+        description: iOS and Android
+      - name: Card payments
+        state: degraded
+      - name: GitHub Actions
+        vendor: https://www.githubstatus.com
+        part: Actions
+    maintenance:
+      - title: Database upgrade
+        start: 2026-09-20T01:00:00Z
+        end: 2026-09-20T03:00:00Z
+        monitors: [API health]
+        notes: The API answers with 503 for a few minutes.
+      - title: Backups
+        start: 2026-10-04T02:00:00+02:00
+        end: 2026-10-04T02:30:00+02:00
+        repeat: weekly
+        until: 2026-10-20
+  - name: second.example
+    host: status.second.example
+    alerts: false
+    checkpoints:
+      - name: Home
+        url: https://second.example

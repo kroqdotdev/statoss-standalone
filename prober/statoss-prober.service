@@ -1,0 +1,39 @@
+# A StatOSS prober as a systemd service, on any Linux box with Node 22 or
+# newer. Put the files of this folder in /opt/statoss-prober, then:
+#
+#   sudo useradd --system --home /opt/statoss-prober statoss-prober
+#   sudo cp statoss-prober.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now statoss-prober
+#
+# /opt/statoss-prober/.env holds one setting a line:
+#
+#   STATOSS_URL=https://status.example.com
+#   PROBER_SECRET=<the secret on the Probers screen>
+#   PROBER_NAME=office
+#   PROBER_REGION=Office
+[Unit]
+Description=StatOSS prober
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=statoss-prober
+WorkingDirectory=/opt/statoss-prober
+EnvironmentFile=/opt/statoss-prober/.env
+# Host lookups run on libuv's thread pool, four threads unless told
+# otherwise; a few dead domains would hold up every other check's lookup.
+Environment=UV_THREADPOOL_SIZE=32
+# IPv6 first where a site has it. A box without IPv6 loses nothing: the
+# attempt fails at once and the IPv4 one starts.
+Environment=NODE_OPTIONS=--dns-result-order=ipv6first
+ExecStart=/usr/bin/node /opt/statoss-prober/prober.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

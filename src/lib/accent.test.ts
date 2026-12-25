@@ -1,33 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { accentShades, accentVars, contrast, inkOn } from "./accent";
+import { accentShades, contrast, nearSignal } from "./accent";
 
-describe("accent", () => {
-  it("keeps a colour that already reads, and shades one that does not", () => {
-    // A deep plum reads on paper as it is; a yellow does not.
-    expect(accentShades("#6d2a7a").day).toBe("#6d2a7a");
-    const yellow = accentShades("#ffd400");
-    expect(yellow.day).not.toBe("#ffd400");
-    expect(contrast(yellow.day, "#f5f5f2")).toBeGreaterThanOrEqual(4.5);
-    expect(yellow.night).toBe("#ffd400");
-    expect(
-      contrast(accentShades("#101060").night, "#121312"),
-    ).toBeGreaterThanOrEqual(4.5);
+describe("an owner's accent", () => {
+  it("keeps a colour that already reads, and darkens or lightens one that does not", () => {
+    // Plum reads on paper as it is, and needs lifting on charcoal.
+    expect(accentShades("#6b2d5c").day).toBe("#6b2d5c");
+    // An amber link on paper and a navy one on charcoal.
+    const amber = accentShades("#f5a623");
+    const navy = accentShades("#1b2a4a");
+    for (const bg of ["#f5f5f2", "#ffffff"])
+      expect(contrast(amber.day, bg)).toBeGreaterThanOrEqual(4.5);
+    for (const bg of ["#121312", "#1a1c1a"])
+      expect(contrast(navy.night, bg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#f5a623", "#f5f5f2")).toBeLessThan(2.5);
+    // Toward black keeps the hue: the channels shrink in proportion.
+    const [r, g] = [1, 3].map((i) => parseInt(amber.day.slice(i, i + 2), 16));
+    expect(r / g).toBeCloseTo(0xf5 / 0xa6, 1);
   });
 
-  it("puts black or white on a button, whichever reads", () => {
-    expect(inkOn("#ffd400")).toBe("#161715");
-    expect(inkOn("#6d2a7a")).toBe("#ffffff");
-    // Mid green: white reads at about 3:1, the ink at nearly 6.
-    expect(inkOn("#00aa00")).toBe("#161715");
-  });
-
-  it("makes the properties the page root takes, or none", () => {
-    expect(accentVars("#6d2a7a")).toEqual({
-      "--accent": "#6d2a7a",
-      "--accent-ink": "#ffffff",
-      "--accent-day": "#6d2a7a",
-      "--accent-night": expect.stringMatching(/^#[0-9a-f]{6}$/),
-    });
-    expect(accentVars(undefined)).toBeUndefined();
+  it("says when it sits next to a signal colour", () => {
+    expect(nearSignal("#5666fa")).toBe("slow checks");
+    expect(nearSignal("#dc2626")).toBe("failed checks");
+    expect(nearSignal("#6b2d5c")).toBeNull();
+    expect(nearSignal("#000000")).toBeNull();
+    expect(nearSignal("")).toBeNull();
   });
 });

@@ -1,0 +1,39 @@
+{
+  "name": "@statoss/cli",
+  "version": "0.3.0",
+  "description": "Send an app's schema, source maps and releases to StatOSS, read its logs, and list and change its issues.",
+  "license": "MIT",
+  "author": "StatOSS",
+  "homepage": "https://github.com/kroqdotdev/statoss-standalone",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kroqdotdev/statoss-standalone.git",
+    "directory": "cli"
+  },
+  "keywords": [
+    "statoss",
+    "cli",
+    "source-maps",
+    "releases",
+    "errors",
+    "logs",
+    "issues"
+  ],
+  "type": "module",
+  "bin": {
+    "statoss": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": "^22.18.0 || >=23.6.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepublishOnly": "node scripts/build.mjs"
+  }
+}

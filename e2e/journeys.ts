@@ -6,24 +6,27 @@ import {
 } from "@playwright/test";
 
 /**
- * What every journey gets: a way to say "this is a screen", which measures
- * it for sideways overflow.
+ * What every journey gets: a page that measures itself for sideways
+ * overflow after each screen, and a way to sign in as the seeded owner.
  */
 
-/**
- * The path the server was built under, from BASE_PATH, or none. The
- * journeys run under it: `BASE_PATH=/sub pnpm build`, then
- * `BASE_PATH=/sub pnpm e2e`.
- */
-export const BASE = process.env.BASE_PATH ?? "";
+export const OWNER = {
+  email: "owner@example.com",
+  password: "journey-Passw0rd",
+};
 
-/** A path of the app, such as /status.json, under the base path. */
-export function at(path: string): string {
-  return BASE && path === "/" ? BASE : `${BASE}${path}`;
+/** The person each project invites (seeded in e2e/seed.ts). */
+export function teammate(project: string) {
+  return {
+    email: `teammate-${project}@example.com`,
+    name: `Tess ${project}`,
+    password: "teammate-Passw0rd",
+  };
 }
 
-/** The password site answers on this address. */
-export const LOCKED = `http://127.0.0.1:3222${BASE}`;
+/** The journeys' database, read by a journey that needs what no screen shows. */
+export const E2E_DIR = process.env.E2E_DIR ?? ".e2e";
+export const JOURNEY_DB = `${E2E_DIR}/e2e.db`;
 
 /** Elements that run past the viewport's right edge, ignoring intentional scrollers. */
 export async function overflow(page: Page): Promise<string[]> {
@@ -62,44 +65,102 @@ export async function overflow(page: Page): Promise<string[]> {
       out.push(
         `${el.tagName.toLowerCase()}.${cls} [${Math.round(r.left)},${Math.round(r.right)}]`,
       );
+      if (out.length >= 5) break;
     }
-    return out.slice(0, 12);
+    return out;
   });
 }
 
-/**
- * From the newest bar of a focused strip, steps back one bar at a time
- * until the readout contains `text`, at most `steps` times. Each step waits
- * for the readout to change: read too soon after a key, it can still show
- * the bar before, and a slow runner would skip one-bar marks such as a
- * deploy.
- */
-export async function walkBack(
-  page: Page,
-  readout: Locator,
-  text: string,
-  steps: number,
-): Promise<boolean> {
-  let shown = (await readout.textContent()) ?? "";
-  await page.keyboard.press("End");
-  for (let i = 0; i <= steps; i++) {
-    await expect(readout).not.toHaveText(shown);
-    shown = (await readout.textContent()) ?? "";
-    if (shown.includes(text)) return true;
-    if (i < steps) await page.keyboard.press("ArrowLeft");
-  }
-  return false;
+/** Opens a path and checks that nothing sticks out sideways. */
+export async function open(page: Page, path: string): Promise<void> {
+  await page.goto(path);
+  await page.waitForLoadState("load");
+  await expectNoOverflow(page, path);
 }
 
-export const test = base.extend<{
-  /** Call once the screen has settled: fails when anything runs off the side. */
-  fits: (name: string) => Promise<void>;
-}>({
-  fits: async ({ page }, provide) => {
-    await provide(async (name) => {
-      expect(await overflow(page), `sideways overflow on ${name}`).toEqual([]);
-    });
-  },
-});
+export async function expectNoOverflow(
+  page: Page,
+  where: string,
+): Promise<void> {
+  const over = await overflow(page);
+  expect(over, `sideways overflow on ${where}`).toEqual([]);
+}
 
+/**
+ * On a phone Issues, Events and Logs keep the environment, the range, the
+ * sort, the level and Views behind one "Filters" control: opens it, so a
+ * journey can use them. On a wide screen they are on the page, and an open
+ * control is left open.
+ */
+export async function showFilters(page: Page): Promise<void> {
+  if ((page.viewportSize()?.width ?? 1280) >= 640) return;
+  const more = page.locator("summary").filter({ hasText: /^Filters/ });
+  await expect(more).toBeVisible();
+  const open = await more.evaluate(
+    (s) => (s.parentElement as HTMLDetailsElement).open,
+  );
+  if (!open) await more.click();
+}
+
+export async function signIn(page: Page): Promise<void> {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(OWNER.email);
+  await page.getByLabel("Password").fill(OWNER.password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await page.waitForURL(/\/app/);
+}
+
+/** A setting's form on the Server screen, by its key in src/lib/settings.ts. */
+export function settingForm(page: Page, key: string): Locator {
+  return page.locator("main form").filter({
+    has: page.locator(`input[name="key"][value="${key}"]`),
+    visible: true,
+  });
+}
+
+/** What a setting's form asks for. */
+export function settingField(form: Locator): Locator {
+  return form.locator('[name="value"]');
+}
+
+/** The stand-in for Slack the app is pointed at (e2e/fake-slack.mjs). */
+export const FAKE_SLACK = `http://localhost:${process.env.FAKE_SLACK_PORT ?? 3223}`;
+/** The stand-in identity provider (e2e/fake-idp.mjs), at the same port the config starts it on. */
+export const FAKE_IDP = `http://localhost:${process.env.FAKE_IDP_PORT ?? 3225}`;
+
+/**
+ * The link in the newest mail to an address whose subject matches, once it
+ * is there: the first address in its text that holds `path`.
+ */
+export async function mailedLink(
+  to: string,
+  subject: RegExp,
+  path: string,
+): Promise<string> {
+  let link = "";
+  await expect
+    .poll(async () => {
+      const mails = (await (
+        await fetch(`${FAKE_SLACK}/mail`)
+      ).json()) as Array<{
+        to: string[];
+        subject: string;
+        text: string;
+      }>;
+      const mail = mails.findLast(
+        (m) => m.to.includes(to) && subject.test(m.subject),
+      );
+      link =
+        mail?.text.match(/https?:\/\/\S+/g)?.find((l) => l.includes(path)) ??
+        "";
+      return link;
+    }, `a mail to ${to} with ${path}`)
+    .not.toBe("");
+  return link;
+}
+
+/** Where the signed-in owner's cookies are kept between journeys. */
+export const OWNER_STATE = `${E2E_DIR}/owner.json`;
+
+export const test = base;
 export { expect };

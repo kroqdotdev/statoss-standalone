@@ -1,0 +1,13 @@
+# The same fields as the Markdown form, as plain YAML. Without `resolved`
+# or a resolved update, the incident is open until the file changes.
+title: Slow uploads
+page: Example
+started: 2027-03-14T09:00:00Z
+impact: degraded
+updates:
+  - at: 2027-03-14T09:00:00Z
+    status: investigating
+    body: Uploads are taking several times longer than usual.
+  - at: 2027-03-14T09:40:00Z
+    status: monitoring
+    body: Our storage provider reports a degraded region. Uploads are slow but completing.

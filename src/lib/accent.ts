@@ -1,15 +1,25 @@
 /**
- * A site's accent colour, made readable. Buttons keep the colour as given,
- * with black or white text on it; links and focus rings use a shade of it
- * that reads on the page's background in each theme, since an amber link
- * on paper or a navy one on charcoal all but disappears.
+ * An owner's accent colour, made readable. Buttons keep the colour as
+ * given, with black or white text on it; links and focus rings use a shade
+ * of it that reads on the page's background in each theme, since an amber
+ * link on paper or a navy one on charcoal all but disappears.
  */
 
 /** What text sits on, by theme: the page and its cards. */
-const DAY_BACKGROUNDS = ["#f5f5f2", "#e6e6e2"];
-const NIGHT_BACKGROUNDS = ["#121312", "#1f211f"];
+const DAY_BACKGROUNDS = ["#f5f5f2", "#ffffff"];
+const NIGHT_BACKGROUNDS = ["#121312", "#1a1c1a"];
 /** WCAG's contrast for body text. */
 const TEXT_CONTRAST = 4.5;
+
+/** The colours that mean something on a status page, by day and by night. */
+const SIGNALS: Array<{ what: string; day: string; night: string }> = [
+  { what: "checks that passed", day: "#187a4f", night: "#3fb37d" },
+  { what: "timeouts", day: "#9c620c", night: "#e5a33a" },
+  { what: "failed checks", day: "#c03d27", night: "#e4614a" },
+  { what: "slow checks", day: "#5b5fc7", night: "#9ea2f0" },
+];
+/** Closer than this (OKLab distance, times 100) and a link could pass for a signal. */
+const NEAR_SIGNAL = 10;
 
 type Rgb = [number, number, number];
 
@@ -40,7 +50,8 @@ export function contrast(a: string, b: string): number {
 
 /**
  * The colour itself when it reads on every background, or the nearest
- * shade toward black (by day) or white (by night) that does.
+ * shade toward black (by day) or white (by night) that does. Moving toward
+ * black keeps the hue exactly; toward white keeps it close.
  */
 function readableShade(
   hex: string,
@@ -69,20 +80,54 @@ export function accentShades(hex: string): { day: string; night: string } {
   };
 }
 
-/** Whether the page's ink or white reads better on a colour, by contrast. */
-export function inkOn(hex: string): string {
-  const dark = "#161715";
-  const light = "#ffffff";
-  return contrast(hex, dark) >= contrast(hex, light) ? dark : light;
+function oklab(hex: string): [number, number, number] {
+  const [r, g, b] = toRgb(hex).map(linear);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+
+function distance(a: string, b: string): number {
+  const [x, y] = [oklab(a), oklab(b)];
+  return 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
 /**
- * The CSS custom properties the page root takes for an accent: the colour
+ * What the page's signal colour close to this accent stands for ("slow
+ * checks"), or null when none is close: as given by day, or as the night
+ * shade by night.
+ */
+export function nearSignal(hex: string): string | null {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return null;
+  const { night } = accentShades(hex);
+  const near = SIGNALS.map((s) => ({
+    what: s.what,
+    d: Math.min(distance(hex, s.day), distance(night, s.night)),
+  })).sort((a, b) => a.d - b.d)[0];
+  return near.d < NEAR_SIGNAL ? near.what : null;
+}
+
+/** Whether black or white reads better on a colour. */
+export function inkOn(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#161715" : "#ffffff";
+}
+
+/**
+ * The CSS custom properties a page root takes for an accent: the colour
  * for buttons, the text on it, and the readable shade for each theme.
- * Undefined for no accent.
+ * Undefined for no accent or one that is not #rrggbb.
  */
 export function accentVars(
-  accent: string | undefined,
+  accent: string | null,
 ): Record<string, string> | undefined {
   if (!accent || !/^#[0-9a-f]{6}$/i.test(accent)) return undefined;
   const shades = accentShades(accent);

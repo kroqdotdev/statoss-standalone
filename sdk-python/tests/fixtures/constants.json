@@ -1,0 +1,55 @@
+{
+  "colors": [
+    "crimson",
+    "red",
+    "orange",
+    "amber",
+    "yellow",
+    "green",
+    "aqua",
+    "teal",
+    "blue",
+    "violet",
+    "indigo",
+    "magenta",
+    "plum",
+    "grey",
+    "ink",
+    "ash"
+  ],
+  "likes": ["fatal", "error", "warning", "info", "debug", "trace"],
+  "severityRanges": {
+    "fatal": [21, 24],
+    "error": [17, 20],
+    "warning": [13, 16],
+    "info": [9, 12],
+    "debug": [5, 8],
+    "trace": [1, 4]
+  },
+  "builtinLevels": {
+    "fatal": 21,
+    "error": 17,
+    "warning": 13,
+    "info": 9,
+    "debug": 5
+  },
+  "fieldTypes": ["text", "number"],
+  "ruleSubjects": ["tag", "logger", "exception", "culprit", "title", "message"],
+  "ruleMatches": ["is", "starts", "contains"],
+  "keyMax": {
+    "level": 32,
+    "category": 64,
+    "field": 200
+  },
+  "caps": {
+    "level": 50,
+    "category": 200,
+    "field": 300
+  },
+  "rulesMax": 50,
+  "labelMax": 60,
+  "unitMax": 16,
+  "ruleValueMax": 200,
+  "levelTag": "statoss.level",
+  "categoryTag": "statoss.category"
+}

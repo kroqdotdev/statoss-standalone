@@ -1,98 +1,483 @@
 @import "tailwindcss";
 
 /*
-  The house look, the same as the status pages StatOSS hosts: a neutral
-  paper in the light, a neutral charcoal in the dark, Barlow for text and
-  Barlow Condensed for headings. The page follows the visitor's system.
-  The signal colours carry meaning and nothing else on the page uses them:
-  up (green), timeout (amber), fail (red), slow (indigo).
+  Tokens. One look for the app, the docs and every status page: Barlow for
+  text, Barlow Condensed for headings, a neutral paper by day and a neutral
+  charcoal by night, following the visitor's system. Signal colours mean
+  one thing each: up (green), timeout (amber), failed (red), slow (indigo).
+  Nothing decorative uses them. The brand colour is a plum, the one hue none
+  of the signals own, and it marks what can be pressed in the dashboard:
+  buttons are a deep plum in both themes (brand-fill), links and focus a
+  plum by day and a light plum by night (brand). A status page swaps both
+  for the owner's accent, or for ink when there is none, so it never shows
+  plum.
 */
 :root {
   --bg: #f5f5f2;
+  --bg-raised: #ffffff;
+  --bg-sunken: #ebebe7;
   --ink: #161715;
   --muted: #5c5f59;
+  --faint: #979a93;
   --rule: #e0e1dc;
   --rule-strong: #b3b6ae;
+  /* A field's edge, at 3:1 against the field as WCAG asks of controls. */
+  --field-border: #8e9189;
   --up: #187a4f;
   --up-soft: #b7d9c6;
+  --up-tint: #e6f3ec;
   --timeout: #9c620c;
+  --timeout-tint: #fbf0dc;
+  --timeout-ink: #9c620c;
   --fail: #c03d27;
+  --fail-soft: #f6d9d3;
+  --fail-tint: #fbe9e5;
   --slow: #5b5fc7;
   --slow-tint: #e9eafa;
+  --slow-soft: #cecfee;
+  --schema-teal: #11777a;
+  --schema-blue: #2a78d6;
+  --schema-orange: #eb6834;
+  --schema-aqua: #1baf7a;
+  --schema-yellow: #eda100;
+  --schema-magenta: #e87ba4;
+  --schema-violet: #4a3aa7;
+  --schema-amber: #c48a00;
+  --schema-grey: #747571;
+  --schema-crimson: #88206b;
+  /* Two hues of an app's mark that no schema colour has. */
+  --mark-olive: #6b7620;
+  --mark-purple: #8548cf;
   --none: #e6e6e2;
   --hover: rgba(22, 23, 21, 0.12);
-  /*
-    Links, focus rings and the selection take the site's accent, in a shade
-    that reads on this background (--accent-day and --accent-night, set on
-    the root when the configuration has an accent), or the ink without one.
-  */
-  --link: var(--accent-day, var(--ink));
+  --brand: #6b2d5c;
+  --brand-ink: #fbf5f9;
+  --brand-tint: #f0e2ea;
+  --brand-fill: #6b2d5c;
+  --brand-fill-ink: #fbf5f9;
+  /* Fields sit on cards: white on paper by day, one step down by night. */
+  --field: #ffffff;
+  --field-shadow: inset 0 1px 2px rgba(22, 23, 21, 0.04);
+  --shadow: 0 1px 2px rgba(22, 23, 21, 0.06), 0 8px 24px rgba(22, 23, 21, 0.06);
+  --shadow-deep:
+    0 24px 60px rgba(10, 11, 10, 0.35), 0 2px 6px rgba(10, 11, 10, 0.2);
+  /* The app's surfaces: a sheet lifts off the paper by a hair, by day only. */
+  --shadow-sheet: 0 1px 0 rgba(22, 23, 21, 0.04);
+  /* How much ink a chart's neutral marks take, and how much of it fills under a line. */
+  --chart-ink-mix: 64%;
+  --chart-soft-mix: 46%;
+  --chart-fill: 10%;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-/* Night: the visitor's system says dark, unless the site is fixed to light. */
+/* The charcoal by night. Frames sit one step below it, so they still read as frames. */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #121312;
+  :root {
+    --bg: #161715;
+    --bg-raised: #1d1f1d;
+    --bg-sunken: #0e0f0e;
     --ink: #ecebe5;
     --muted: #a4a6a0;
-    --rule: #252724;
-    --rule-strong: #3d403b;
+    --faint: #6c6f69;
+    --rule: #2c2e2b;
+    --rule-strong: #43463f;
+    --field-border: #6c6f69;
     --up: #3fb37d;
     --up-soft: #1f5a3e;
+    --up-tint: #12291e;
     --timeout: #e5a33a;
+    --timeout-tint: #2f2412;
+    --timeout-ink: #e5a33a;
     --fail: #e4614a;
+    --fail-soft: #4a221b;
+    --fail-tint: #33150f;
     --slow: #9ea2f0;
     --slow-tint: #1f2140;
+    --slow-soft: #4b4e6d;
+    --schema-teal: #4cc3c0;
+    --schema-blue: #3987e5;
+    --schema-orange: #d95926;
+    --schema-aqua: #199e70;
+    --schema-yellow: #c98500;
+    --schema-magenta: #d55181;
+    --schema-violet: #9085e9;
+    --schema-amber: #e5a33a;
+    --schema-grey: #888a86;
+    --schema-crimson: #a64880;
+    /* Two hues of an app's mark that no schema colour has. */
+    --mark-olive: #aebb5c;
+    --mark-purple: #b79af0;
     --none: #1f211f;
-    --hover: rgba(236, 235, 229, 0.14);
-    --link: var(--accent-night, var(--ink));
+    --hover: rgba(236, 235, 229, 0.12);
+    --brand: #dea0cb;
+    --brand-ink: #1c0f18;
+    --brand-tint: #2e1b29;
+    --brand-fill: #6b2d5c;
+    --brand-fill-ink: #fbf5f9;
+    --field: #0e0f0e;
+    --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.3);
+    --shadow-sheet: none;
+    --chart-ink-mix: 52%;
+    --chart-soft-mix: 38%;
+    --chart-fill: 14%;
   }
 }
 
-/* Night, whatever the system says: theme: dark in the configuration. */
-:root[data-theme="dark"] {
+/*
+  What the app's surfaces and charts are made of, said once in terms of
+  the theme's own colours: the sidebar is sunken, a page is paper, data
+  sits on sheets. Named for each scope that sets those colours, so they
+  follow it. A table's head and a row under the pointer are paper on the
+  white sheet; volume in a chart is ink, never a signal's hue.
+*/
+:root,
+.theme-deep,
+.house {
+  --surface-head: var(--bg);
+  --surface-hover: var(--bg);
+  --chart-ink: color-mix(
+    in srgb,
+    var(--ink) var(--chart-ink-mix),
+    var(--bg-raised)
+  );
+  --chart-ink-soft: color-mix(
+    in srgb,
+    var(--ink) var(--chart-soft-mix),
+    var(--bg-raised)
+  );
+  --chart-grid: var(--rule);
+  /* Under a single line, and a row's share of the whole. */
+  --chart-tint: color-mix(
+    in srgb,
+    var(--chart-ink) var(--chart-fill),
+    transparent
+  );
+  /* The row that is selected. */
+  --edge: inset 3px 0 0 var(--brand);
+}
+
+/* The dark surface, in either theme: always the night's colours. */
+.theme-deep {
+  /* Always the night's surfaces: charts and sheets as by night. */
+  --shadow-sheet: none;
+  --chart-ink-mix: 52%;
+  --chart-soft-mix: 38%;
+  --chart-fill: 14%;
   --bg: #121312;
+  --bg-raised: #1a1c1a;
+  --bg-sunken: #0b0c0b;
   --ink: #ecebe5;
   --muted: #a4a6a0;
+  --faint: #6c6f69;
   --rule: #252724;
   --rule-strong: #3d403b;
+  --field-border: #6c6f69;
   --up: #3fb37d;
   --up-soft: #1f5a3e;
+  --up-tint: #12291e;
   --timeout: #e5a33a;
+  --timeout-tint: #2f2412;
+  --timeout-ink: #e5a33a;
   --fail: #e4614a;
+  --fail-soft: #4a221b;
+  --fail-tint: #33150f;
   --slow: #9ea2f0;
   --slow-tint: #1f2140;
+  --slow-soft: #4b4e6d;
+  --schema-teal: #4cc3c0;
+  --schema-blue: #3987e5;
+  --schema-orange: #d95926;
+  --schema-aqua: #199e70;
+  --schema-yellow: #c98500;
+  --schema-magenta: #d55181;
+  --schema-violet: #9085e9;
+  --schema-amber: #e5a33a;
+  --schema-grey: #888a86;
+  --schema-crimson: #a64880;
+  /* Two hues of an app's mark that no schema colour has. */
+  --mark-olive: #aebb5c;
+  --mark-purple: #b79af0;
   --none: #1f211f;
   --hover: rgba(236, 235, 229, 0.14);
-  --link: var(--accent-night, var(--ink));
+  --brand: #dea0cb;
+  --brand-ink: #1c0f18;
+  --brand-tint: #2e1b29;
+  --field: #0b0c0b;
+  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+/*
+  The house look for public status pages: Barlow for text, Barlow Condensed
+  for headings, a neutral paper by day and a neutral charcoal by night.
+  BrandFrame puts .house on every public page, with .house-light or
+  .house-dark when the owner fixes the theme; otherwise the visitor's system
+  chooses. Buttons and links take the owner's accent through public-page,
+  never the StatOSS plum. The faces come from the root layout (fonts.ts).
+*/
+.house {
+  --bg: #f5f5f2;
+  --bg-raised: #ffffff;
+  --bg-sunken: #ebebe7;
+  --ink: #161715;
+  --muted: #5c5f59;
+  --faint: #979a93;
+  --rule: #e0e1dc;
+  --rule-strong: #b3b6ae;
+  --field-border: #8e9189;
+  --up: #187a4f;
+  --up-soft: #b7d9c6;
+  --up-tint: #e6f3ec;
+  --timeout: #9c620c;
+  --timeout-tint: #fbf0dc;
+  --timeout-ink: #9c620c;
+  --fail: #c03d27;
+  --fail-soft: #f6d9d3;
+  --fail-tint: #fbe9e5;
+  --slow: #5b5fc7;
+  --slow-tint: #e9eafa;
+  --slow-soft: #cecfee;
+  --schema-teal: #11777a;
+  --schema-blue: #2a78d6;
+  --schema-orange: #eb6834;
+  --schema-aqua: #1baf7a;
+  --schema-yellow: #eda100;
+  --schema-magenta: #e87ba4;
+  --schema-violet: #4a3aa7;
+  --schema-amber: #c48a00;
+  --schema-grey: #747571;
+  --schema-crimson: #88206b;
+  /* Two hues of an app's mark that no schema colour has. */
+  --mark-olive: #6b7620;
+  --mark-purple: #8548cf;
+  --none: #e6e6e2;
+  --hover: rgba(22, 23, 21, 0.12);
+  --field: #ffffff;
+  --field-shadow: inset 0 1px 2px rgba(22, 23, 21, 0.04);
+  --shadow: 0 1px 2px rgba(22, 23, 21, 0.06), 0 8px 24px rgba(22, 23, 21, 0.06);
+  /* The owner's accent as links take it in this theme; BrandFrame sets both shades. */
+  --accent-text: var(--accent-day);
+  color-scheme: light;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-barlow), system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  .house:not(.house-light) {
+    --bg: #121312;
+    --bg-raised: #1a1c1a;
+    --bg-sunken: #0b0c0b;
+    --ink: #ecebe5;
+    --muted: #a4a6a0;
+    --faint: #6c6f69;
+    --rule: #252724;
+    --rule-strong: #3d403b;
+    --field-border: #6c6f69;
+    --up: #3fb37d;
+    --up-soft: #1f5a3e;
+    --up-tint: #12291e;
+    --timeout: #e5a33a;
+    --timeout-tint: #2f2412;
+    --timeout-ink: #e5a33a;
+    --fail: #e4614a;
+    --fail-soft: #4a221b;
+    --fail-tint: #33150f;
+    --slow: #9ea2f0;
+    --slow-tint: #1f2140;
+    --slow-soft: #4b4e6d;
+    --schema-teal: #4cc3c0;
+    --schema-blue: #3987e5;
+    --schema-orange: #d95926;
+    --schema-aqua: #199e70;
+    --schema-yellow: #c98500;
+    --schema-magenta: #d55181;
+    --schema-violet: #9085e9;
+    --schema-amber: #e5a33a;
+    --schema-grey: #888a86;
+    --schema-crimson: #a64880;
+    /* Two hues of an app's mark that no schema colour has. */
+    --mark-olive: #aebb5c;
+    --mark-purple: #b79af0;
+    --none: #1f211f;
+    --hover: rgba(236, 235, 229, 0.14);
+    --field: #0b0c0b;
+    --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.3);
+    --accent-text: var(--accent-night);
+    color-scheme: dark;
+  }
+}
+
+.house.house-dark {
+  /* Always the night's surfaces: charts and sheets as by night. */
+  --shadow-sheet: none;
+  --chart-ink-mix: 52%;
+  --chart-soft-mix: 38%;
+  --chart-fill: 14%;
+  --bg: #121312;
+  --bg-raised: #1a1c1a;
+  --bg-sunken: #0b0c0b;
+  --ink: #ecebe5;
+  --muted: #a4a6a0;
+  --faint: #6c6f69;
+  --rule: #252724;
+  --rule-strong: #3d403b;
+  --field-border: #6c6f69;
+  --up: #3fb37d;
+  --up-soft: #1f5a3e;
+  --up-tint: #12291e;
+  --timeout: #e5a33a;
+  --timeout-tint: #2f2412;
+  --timeout-ink: #e5a33a;
+  --fail: #e4614a;
+  --fail-soft: #4a221b;
+  --fail-tint: #33150f;
+  --slow: #9ea2f0;
+  --slow-tint: #1f2140;
+  --slow-soft: #4b4e6d;
+  --schema-teal: #4cc3c0;
+  --schema-blue: #3987e5;
+  --schema-orange: #d95926;
+  --schema-aqua: #199e70;
+  --schema-yellow: #c98500;
+  --schema-magenta: #d55181;
+  --schema-violet: #9085e9;
+  --schema-amber: #e5a33a;
+  --schema-grey: #888a86;
+  --schema-crimson: #a64880;
+  /* Two hues of an app's mark that no schema colour has. */
+  --mark-olive: #aebb5c;
+  --mark-purple: #b79af0;
+  --none: #1f211f;
+  --hover: rgba(236, 235, 229, 0.14);
+  --field: #0b0c0b;
+  --field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.3);
+  --accent-text: var(--accent-night);
+  color-scheme: dark;
+}
+
+/* The page's own background, past the frame's edges when it scrolls. */
+body:has(> .house-page) {
+  background: #f5f5f2;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:has(> .house-page:not(.house-light)) {
+    background: #121312;
+  }
+}
+
+body:has(> .house-page.house-dark) {
+  background: #121312;
+}
+
+.house .page-headline {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 700;
+  font-size: 2.6rem;
+  letter-spacing: -0.005em;
+}
+
+@media (min-width: 640px) {
+  .house .page-headline {
+    font-size: 3.5rem;
+  }
+}
+
+/*
+  The headings under the headline, largest first: a group of monitors, then
+  a monitor or a section (page-heading), then the smaller rows inside one
+  (page-minor: vendor parts, listed incidents), then labels. Group names
+  keep the owner's own case. These win over the element's own text sizes,
+  which the dashboard still uses for the same components.
+*/
+.house .page-group {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 700;
+  font-size: 1.5rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.house .page-heading {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 600;
+  font-size: 1.25rem;
+  letter-spacing: 0.01em;
+}
+
+.house .page-minor {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 600;
+  font-size: 1.1rem;
+  letter-spacing: 0.01em;
+}
+
+.house .page-label {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+.house .page-title {
+  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
+  font-weight: 700;
+  font-size: 2.1rem;
+  letter-spacing: -0.005em;
 }
 
 @theme inline {
   --color-bg: var(--bg);
+  --color-bg-raised: var(--bg-raised);
+  --color-bg-sunken: var(--bg-sunken);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
+  --color-faint: var(--faint);
   --color-rule: var(--rule);
   --color-rule-strong: var(--rule-strong);
   --color-up: var(--up);
   --color-up-soft: var(--up-soft);
+  --color-up-tint: var(--up-tint);
   --color-timeout: var(--timeout);
+  --color-timeout-tint: var(--timeout-tint);
+  --color-timeout-ink: var(--timeout-ink);
   --color-fail: var(--fail);
+  --color-fail-soft: var(--fail-soft);
+  --color-fail-tint: var(--fail-tint);
   --color-slow: var(--slow);
   --color-slow-tint: var(--slow-tint);
+  --color-slow-soft: var(--slow-soft);
   --color-none: var(--none);
-  --font-sans: var(--font-barlow), system-ui, sans-serif;
+  --color-hover: var(--hover);
+  --color-surface-head: var(--surface-head);
+  --color-surface-hover: var(--surface-hover);
+  --color-chart-ink: var(--chart-ink);
+  --color-chart-ink-soft: var(--chart-ink-soft);
+  --color-chart-grid: var(--chart-grid);
+  --color-chart-tint: var(--chart-tint);
+  --color-brand: var(--brand);
+  --color-brand-ink: var(--brand-ink);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-fill: var(--brand-fill);
+  --color-brand-fill-ink: var(--brand-fill-ink);
+  --shadow-card: var(--shadow);
+  --shadow-deep: var(--shadow-deep);
+  --font-sans:
+    var(--font-barlow), "Barlow", system-ui, -apple-system, sans-serif;
+  --font-display:
+    var(--font-barlow-cond), "Barlow Condensed", var(--font-barlow), system-ui,
+    sans-serif;
 }
 
 html {
   color-scheme: light dark;
-}
-
-html[data-theme="light"] {
-  color-scheme: light;
-}
-
-html[data-theme="dark"] {
-  color-scheme: dark;
 }
 
 body {
@@ -101,110 +486,417 @@ body {
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-:focus-visible {
-  outline: 2px solid var(--link);
-  outline-offset: 3px;
-  border-radius: 2px;
+/* Barlow is loaded up to 600, so bold text uses that instead of a faked 700. */
+@layer base {
+  b,
+  strong {
+    font-weight: 600;
+  }
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--link) 25%, transparent);
+  background: var(--brand-tint);
 }
 
-/* A link in running text or beside a heading. */
-.page-link {
-  color: var(--link);
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--link) 40%, transparent);
-  text-underline-offset: 3px;
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 
-.page-link:hover {
-  text-decoration-color: currentColor;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
-/* The one button and the one field: the password form's. */
-.page-button {
-  background: var(--accent, var(--ink));
-  color: var(--accent-ink, var(--bg));
-  border-radius: 8px;
-  padding: 0.55rem 1rem;
-  font-size: 15px;
-  font-weight: 500;
-  cursor: pointer;
+/* Display type: headlines set in Barlow Condensed. */
+@utility display {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+  line-height: 0.92;
+  font-weight: 700;
 }
 
-.page-button:hover {
-  opacity: 0.9;
+@utility display-sm {
+  font-family: var(--font-display);
+  letter-spacing: -0.005em;
+  line-height: 1.02;
+  font-weight: 600;
 }
 
-.page-field {
-  background: var(--none);
-  border: 1px solid var(--rule-strong);
-  border-radius: 8px;
-  padding: 0.5rem 0.7rem;
-  font-size: 15px;
+/* Form controls. */
+@utility field {
+  @apply text-ink placeholder:text-faint hover:border-muted focus:border-ink w-full rounded-lg border px-3.5 py-2.5 text-[15px] leading-snug transition-[border-color,box-shadow] duration-150 outline-none;
+  border-color: var(--field-border);
+  background: var(--field);
+  box-shadow: var(--field-shadow);
+  &:focus {
+    box-shadow:
+      var(--field-shadow),
+      0 0 0 3px var(--brand-tint);
+  }
+}
+
+@utility label {
+  @apply text-ink mb-1.5 block text-[13.5px] font-medium;
+}
+
+@utility hint {
+  @apply text-muted mt-1.5 block text-[13.5px] leading-snug;
+}
+
+@utility btn {
+  @apply inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-[14.5px] font-medium whitespace-nowrap transition-[background-color,border-color,color,box-shadow,transform] duration-150 select-none active:enabled:translate-y-px disabled:cursor-default disabled:opacity-60 pointer-coarse:min-h-11;
+}
+
+@utility btn-lg {
+  @apply h-12 px-6 text-[16px];
 }
 
 /*
-  Headings in Barlow Condensed, set through the same hook classes as the
-  hosted pages. These rules sit outside Tailwind's layers, so they win over
-  the size, weight and case utilities next to them. Group names and labels
-  keep the case they are written in.
+  A row that scrolls sideways when it has to. The fades are set by
+  ScrollRow from what is really out of view; a mask that always faded the
+  last item would fade it when everything fits.
 */
-.page-headline {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 700;
-  font-size: 2.6rem;
-  letter-spacing: -0.005em;
+@utility scroll-row {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+  &[data-fade-end="1"] {
+    mask-image: linear-gradient(
+      to right,
+      black calc(100% - 2.5rem),
+      transparent
+    );
+  }
+  &[data-fade-start="1"] {
+    mask-image: linear-gradient(to right, transparent, black 2.5rem);
+  }
+  &[data-fade-start="1"][data-fade-end="1"] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 2.5rem,
+      black calc(100% - 2.5rem),
+      transparent
+    );
+  }
 }
 
-@media (min-width: 640px) {
-  .page-headline {
-    font-size: 3.5rem;
+@utility btn-sm {
+  @apply h-8 px-3 text-[13.5px];
+}
+
+@utility btn-primary {
+  @apply btn bg-brand-fill text-brand-fill-ink shadow-[inset_0_-1px_0_rgba(255,255,255,0.12)] hover:enabled:opacity-90;
+}
+
+@utility btn-secondary {
+  @apply btn border-rule-strong bg-bg-raised text-ink hover:enabled:border-ink hover:enabled:bg-hover border;
+}
+
+@utility btn-ghost {
+  @apply btn text-muted hover:enabled:bg-hover hover:enabled:text-ink;
+}
+
+@utility btn-danger {
+  @apply btn border-fail-soft text-fail hover:enabled:bg-fail-tint border;
+}
+
+/* A small action that reads as text: in rows and beside figures, where a
+   button's frame would outweigh what it acts on. Lines up with the text. */
+@utility btn-text {
+  @apply text-muted hover:enabled:text-ink inline-flex cursor-pointer items-center gap-1.5 text-[13.5px] font-medium whitespace-nowrap underline-offset-4 hover:enabled:underline disabled:cursor-default disabled:opacity-60 pointer-coarse:min-h-11;
+}
+
+/* A bordered surface for forms and cards. Flat: only the dark frames have depth. */
+@utility panel {
+  @apply border-rule bg-bg-raised rounded-xl border;
+}
+
+/*
+  A sheet: the white surface data sits on, over the paper. Every list,
+  table, chart and band of figures goes on one; never a sheet inside a
+  sheet. The border carries it by night, where the two surfaces are close.
+  On a phone it runs to the screen's edges (the frame's gutter is 16px).
+*/
+@utility sheet {
+  background: var(--bg-raised);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sheet);
+
+  @media (max-width: 639.98px) {
+    margin-inline: -1rem;
+    border-inline-width: 0;
+    border-radius: 0;
+  }
+}
+
+/* A sheet that keeps its sides on a phone: inside a dialog or a column that is not the page's. */
+@utility sheet-inset {
+  background: var(--bg-raised);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sheet);
+}
+
+/*
+  A table on a sheet: a 36px head on paper, hairlines between rows, none
+  under the last. The head's corners are rounded here, since the sheet
+  does not clip (a row's menu would be cut).
+*/
+@utility sheet-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+
+  & > thead > tr > th {
+    height: 36px;
+    padding: 0 0.5rem;
+    background: var(--surface-head);
+    border-bottom: 1px solid var(--rule);
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: left;
+    white-space: nowrap;
+  }
+  & > thead > tr > th:first-child {
+    padding-left: 1rem;
+    border-top-left-radius: 11px;
+  }
+  & > thead > tr > th:last-child {
+    padding-right: 1rem;
+    border-top-right-radius: 11px;
+  }
+  & > tbody > tr > td {
+    padding: 0.75rem 0.5rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  & > tbody > tr > td:first-child {
+    padding-left: 1rem;
+  }
+  & > tbody > tr > td:last-child {
+    padding-right: 1rem;
+  }
+  & > tbody > tr:last-child > td {
+    border-bottom: 0;
+  }
+  & > tbody > tr:last-child > td:first-child {
+    border-bottom-left-radius: 11px;
+  }
+  & > tbody > tr:last-child > td:last-child {
+    border-bottom-right-radius: 11px;
+  }
+
+  @media (min-width: 1024px) {
+    & > thead > tr > th:first-child,
+    & > tbody > tr > td:first-child {
+      padding-left: 1.25rem;
+    }
+    & > thead > tr > th:last-child,
+    & > tbody > tr > td:last-child {
+      padding-right: 1.25rem;
+    }
+  }
+  /* Square on a phone, as the sheet is there. */
+  @media (max-width: 639.98px) {
+    & > thead > tr > th:is(:first-child, :last-child),
+    & > tbody > tr:last-child > td:is(:first-child, :last-child) {
+      border-radius: 0;
+    }
   }
 }
 
 /*
-  The headings under the headline, largest first: a group of monitors,
-  then a monitor or a section (page-heading), then the smaller rows inside
-  one (page-minor: listed incidents), then labels.
+  A list on a sheet: hairlines between its rows, and the first and last
+  rounded with the sheet, so a row's paper under the pointer does not
+  square the sheet's corners. On the list itself, which may be the sheet.
 */
-.page-group {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 700;
-  font-size: 1.5rem;
-  letter-spacing: 0;
-  text-transform: none;
+@utility sheet-list {
+  & > * + * {
+    border-top: 1px solid var(--rule);
+  }
+  @media (min-width: 640px) {
+    & > :first-child {
+      border-top-left-radius: 11px;
+      border-top-right-radius: 11px;
+    }
+    & > :last-child {
+      border-bottom-left-radius: 11px;
+      border-bottom-right-radius: 11px;
+    }
+  }
 }
 
-.page-heading {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 600;
-  font-size: 1.25rem;
-  letter-spacing: 0.01em;
+/*
+  A row that can be opened: paper under the pointer, at once on the way
+  in and over 120ms on the way out. The plum edge is for the row that is
+  selected, never for the one hovered.
+*/
+@utility sheet-row {
+  transition: background-color 120ms var(--ease-out);
+
+  &:hover,
+  &[data-menu-open="true"] {
+    background-color: var(--surface-hover);
+    transition-duration: 0s;
+  }
+  /* A table row paints through its cells, which the sheet's corners round. */
+  &:is(tr) {
+    background-color: transparent;
+  }
+  &:is(tr) > td {
+    transition: background-color 120ms var(--ease-out);
+  }
+  &:is(tr):hover > td,
+  &:is(tr)[data-menu-open="true"] > td {
+    background-color: var(--surface-hover);
+    transition-duration: 0s;
+  }
 }
 
-.page-minor {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 600;
-  font-size: 1.1rem;
-  letter-spacing: 0.01em;
+/* The row that is selected: paper, with the plum edge. */
+@utility sheet-row-selected {
+  background-color: var(--surface-hover);
+  box-shadow: var(--edge);
+
+  &:is(tr) {
+    box-shadow: none;
+  }
+  &:is(tr) > td {
+    background-color: var(--surface-hover);
+  }
+  &:is(tr) > td:first-child {
+    box-shadow: var(--edge);
+  }
 }
 
-.page-label {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 600;
-  font-size: 15px;
-  letter-spacing: 0.01em;
-  text-transform: none;
+/* The wide frame: lists that are read across (Issues, Events, Logs, Dashboards, an issue). */
+#content:has([data-page="wide"]) > div {
+  max-width: 100rem;
 }
 
-.page-title {
-  font-family: var(--font-barlow-cond), var(--font-barlow), sans-serif;
-  font-weight: 700;
-  font-size: 2.1rem;
-  letter-spacing: -0.005em;
+/* A live line arrives (LogList): paper that fades, no movement. */
+@keyframes line-in {
+  from {
+    background-color: var(--surface-hover);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+/* What comes into place rises 4px as it appears: a figure that changed on refresh (Rising), a menu (Menu). */
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/*
+  A status page. Everything the brand plum marks in the dashboard
+  (buttons, links, focus, selection) takes the page's accent here, or ink
+  when none is set, so no plum shows on a status page. Headlines stay in
+  the text face for the same reason: the display face is the app's.
+*/
+@utility public-page {
+  /* Links and focus take the shade that reads in the theme; buttons the colour as given. */
+  --brand: var(--accent-text, var(--accent, var(--ink)));
+  --brand-ink: var(--accent-ink, var(--bg));
+  --brand-fill: var(--accent, var(--ink));
+  --brand-fill-ink: var(--accent-ink, var(--bg));
+  --brand-tint: color-mix(in srgb, var(--brand) 18%, transparent);
+}
+
+/* A button on a status page takes the owner's accent as given when one is set,
+   and ink otherwise: the plum is the dashboard's, not the page's. */
+@utility accent-bg {
+  --brand: var(--accent, var(--ink));
+  --brand-ink: var(--accent-ink, var(--bg));
+  background: var(--brand);
+  color: var(--brand-ink);
+}
+
+/* A link in running text. */
+@utility link {
+  @apply text-brand decoration-brand/45 hover:decoration-brand underline decoration-[1.5px] underline-offset-4 transition-[text-decoration-color] duration-150;
+}
+
+@utility chip {
+  @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] font-medium;
+}
+
+/*
+  An app's mark (src/components/app/AppMark.tsx): two letters on a tile
+  tinted with the app's hue, which the element sets as --mark. The tint is
+  mixed into the surface, so it reads by day and by night.
+*/
+@utility app-mark {
+  @apply font-display inline-grid shrink-0 place-items-center leading-none font-semibold tracking-[0.01em];
+  color: color-mix(in srgb, var(--mark) 58%, var(--ink));
+  background: color-mix(in srgb, var(--mark) 17%, var(--bg));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark) 34%, transparent);
+
+  /* The letters are drawn, not text: a heading or a row with a mark in it
+     still reads, copies and is found as its name alone. */
+  &::before {
+    content: attr(data-letters);
+  }
+}
+
+/* The chat window rises into place (src/components/support/ChatBubble.tsx). */
+@keyframes chat-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/*
+  The person menu (src/components/app/shell/PersonMenu.tsx): focus rings
+  stay inside it, and a block's title is its link, stretched over the
+  block, so the link's name is the title and not every figure in it.
+*/
+.person-menu :focus-visible {
+  outline-offset: -2px;
+}
+.person-menu .cover-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 7px;
+}
+.person-menu .cover-link:focus-visible {
+  outline: none;
+}
+.person-menu .cover-link:focus-visible::after {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+/* A menu's items keep their focus ring inside the menu (src/components/app/Menu.tsx). */
+[role="menu"] [role="menuitem"]:focus-visible {
+  outline-offset: -2px;
 }
