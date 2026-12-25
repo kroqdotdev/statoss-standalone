@@ -49,6 +49,10 @@ services:
       INTAKE_INTERNAL_URL: ${INTAKE_INTERNAL_URL:-${CLICKHOUSE_PASSWORD:+http://intake:8080}}
     volumes:
       - ./data:/data
+    # localhost in a check is this container. A service on the machine itself
+    # is at host.docker.internal, on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # Every check in flight is an open socket; the default 1024 is too few.
     ulimits:
       nofile:
