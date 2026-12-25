@@ -1,10 +1,239 @@
+# StatOSS, with Docker Compose 2.24 or newer. `docker compose up -d` starts
+# the app alone at http://localhost:3000, with everything it keeps in ./data.
+#
+# Settings go in a file called .env next to this one; .env.example lists
+# them, and none is required. Two parts are off until COMPOSE_PROFILES
+# in .env names them (COMPOSE_PROFILES=errors,proxy for both):
+#
+#   errors  ClickHouse and the intake, for error tracking and logs.
+#           Set CLICKHOUSE_PASSWORD to any long password.
+#   proxy   Caddy with automatic certificates, for the app, for status pages
+#           on names under ROOT_DOMAIN and for custom domains. Set APP_URL
+#           to https:// and the name that points at this server.
+
+# Docker's own logs grow without bound unless told otherwise.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
-  statoss:
-    image: ghcr.io/kroqdotdev/statoss-standalone:latest
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:3000:3000"
-    environment:
-      - SMTP_PASS=${SMTP_PASS}
+  # Docker makes a missing ./data as root, and the app runs as uid 1000.
+  # This hands the folder over and exits.
+  prepare:
+    image: ghcr.io/kroqdotdev/statoss-standalone:${STATOSS_VERSION:-latest}
+    user: "0:0"
+    command: ["chown", "1000:1000", "/data"]
+    restart: "no"
+    network_mode: none
+    healthcheck:
+      disable: true
     volumes:
       - ./data:/data
+
+  statoss:
+    image: ghcr.io/kroqdotdev/statoss-standalone:${STATOSS_VERSION:-latest}
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "${STATOSS_LISTEN:-127.0.0.1:3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Error tracking is on once CLICKHOUSE_PASSWORD is set.
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-${CLICKHOUSE_PASSWORD:+http://clickhouse:8123}}
+      # Where the app passes on events sent to its own address, so SDKs need
+      # no second one.
+      INTAKE_INTERNAL_URL: ${INTAKE_INTERNAL_URL:-${CLICKHOUSE_PASSWORD:+http://intake:8080}}
+    volumes:
+      - ./data:/data
+    # localhost in a check is this container. A service on the machine itself
+    # is at host.docker.internal, on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Every check in flight is an open socket; the default 1024 is too few.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    init: true
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+
+  # Profile: errors
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.37.168
+    profiles: [errors]
+    restart: unless-stopped
+    logging: *logging
+    # No port is published: only the app and the intake reach it.
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-statoss}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+    configs:
+      - source: clickhouse
+        target: /etc/clickhouse-server/config.d/statoss.xml
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+    # A ceiling, not what it takes when idle. ClickHouse keeps itself to
+    # three quarters of it.
+    mem_limit: ${CLICKHOUSE_MEMORY:-2g}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    cap_add:
+      - SYS_NICE
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+
+  # Takes events and log lines from SDKs and writes them to ClickHouse, whose
+  # tables it makes as it starts.
+  intake:
+    image: ghcr.io/kroqdotdev/statoss-standalone-intake:${STATOSS_VERSION:-latest}
+    profiles: [errors]
+    restart: unless-stopped
+    logging: *logging
+    # Only for a proxy of your own that sends SDKs straight to the intake.
+    ports:
+      - "${INTAKE_LISTEN:-127.0.0.1:8080}:8080"
+    environment:
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-statoss}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+    # The intake's own limits fit inside (intake/Dockerfile). It takes
+    # about 100 MB when quiet.
+    mem_limit: 1g
+    init: true
+    # A stop writes what is waiting first, for up to 20 seconds.
+    stop_grace_period: 30s
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  # Profile: proxy
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    profiles: [proxy]
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_URL: ${APP_URL:-https://localhost}
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - caddy:/data
+      - caddy-config:/config
+    depends_on:
+      - statoss
+
+volumes:
+  clickhouse:
+  caddy:
+  caddy-config:
+
+# In this file a literal dollar sign is written twice.
+configs:
+  # ClickHouse for a small server: small caches, quiet logs, and of its own
+  # system tables only the queries of the last three days.
+  clickhouse:
+    content: |
+      <clickhouse>
+        <listen_host>0.0.0.0</listen_host>
+        <max_server_memory_usage_to_ram_ratio>0.75</max_server_memory_usage_to_ram_ratio>
+        <mark_cache_size>134217728</mark_cache_size>
+        <uncompressed_cache_size>0</uncompressed_cache_size>
+        <logger>
+          <level>warning</level>
+          <size>20M</size>
+          <count>3</count>
+        </logger>
+        <query_log>
+          <database>system</database>
+          <table>query_log</table>
+          <ttl>event_date + INTERVAL 3 DAY DELETE</ttl>
+        </query_log>
+        <query_thread_log remove="1"/>
+        <query_views_log remove="1"/>
+        <query_metric_log remove="1"/>
+        <part_log remove="1"/>
+        <trace_log remove="1"/>
+        <metric_log remove="1"/>
+        <asynchronous_metric_log remove="1"/>
+        <asynchronous_insert_log remove="1"/>
+        <processors_profile_log remove="1"/>
+        <text_log remove="1"/>
+        <latency_log remove="1"/>
+        <error_log remove="1"/>
+        <backups>
+          <allowed_path>/var/lib/clickhouse/backups/</allowed_path>
+        </backups>
+      </clickhouse>
+
+  # The app's own name gets its certificate at the start. Every other name
+  # gets one the first time it is visited, once the app has said that a
+  # status page has it.
+  caddyfile:
+    content: |
+      {
+        ${ACME_EMAIL:+email ${ACME_EMAIL}}
+        on_demand_tls {
+          ask http://statoss:3000/api/domains/ask
+        }
+        # Cloudflare's published addresses, for a server behind it: only from
+        # them is the visitor's address in X-Forwarded-For believed.
+        servers {
+          trusted_proxies static 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+        }
+      }
+
+      (statoss) {
+        encode zstd gzip
+        header {
+          X-Content-Type-Options nosniff
+          Referrer-Policy strict-origin-when-cross-origin
+          -Server
+        }
+        # Events and log lines from SDKs, past the app.
+        @intake path_regexp ^/(api/[0-9]+/(envelope|store)|v1/logs|logs|logs/heroku)/?$$
+        handle @intake {
+          reverse_proxy intake:8080
+        }
+        handle {
+          # The certificate question is Caddy's own.
+          respond /api/domains/ask 404
+          reverse_proxy statoss:3000
+        }
+      }
+
+      {$$APP_URL} {
+        import statoss
+      }
+
+      https:// {
+        tls {
+          on_demand
+        }
+        import statoss
+      }
+
+      http:// {
+        redir https://{host}{uri} permanent
+      }

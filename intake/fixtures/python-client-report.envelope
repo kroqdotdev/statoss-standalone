@@ -1,0 +1,3 @@
+{}
+{"type":"client_report","content_type":"application/json","length":109}
+{"timestamp":1791391448.754107,"discarded_events":[{"reason":"before_send","category":"error","quantity":1}]}

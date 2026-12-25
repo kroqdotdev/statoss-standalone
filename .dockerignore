@@ -3,6 +3,43 @@ node_modules
 .git
 data
 .env
+.env.*
 *.db
-docs
+*.db-*
+# Not needed to build or run the app. Leaving them out keeps a change to
+# the docs or the tests from invalidating the build layers.
 .github
+.claude
+.e2e
+.playwright-mcp
+.DS_Store
+deploy
+docs
+# The intake runs from its own image; the dashboard reads only its stored
+# event's types.
+intake/*
+!intake/event.ts
+# Tests are not part of the app, and some import what is left out above (the
+# build type-checks every .ts file it finds, so one such test fails it).
+**/*.test.ts
+**/*.test.tsx
+cli/test
+sdk/test
+e2e
+playwright.config.ts
+vitest.config.mts
+sdk-python
+sdk-rust
+# The commands of the image; the tests beside them are left out above.
+**/fixtures
+test-results
+playwright-report
+coverage
+*.md
+config.yaml
+config.example.yaml
+incidents
+incidents.example
+Dockerfile
+docker-compose*.yml
+tsconfig.tsbuildinfo

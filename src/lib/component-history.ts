@@ -1,133 +1,135 @@
-import type Database from "better-sqlite3";
-import type { ComponentState, SiteConfig } from "./config";
-import type { IncidentView } from "./incidents";
-import { EMPTY_BUCKET, rangeWindow, type Bucket } from "./queries";
+import { and, asc, desc, eq, gte, lt, lte } from "drizzle-orm";
+import type { Db } from "@/db";
+import { componentState } from "@/db/schema";
 import type { RangeSpec } from "./ranges";
+import { EMPTY_BUCKET, rangeWindow, type Bucket } from "./queries";
 
 /**
- * A component's states over time, so its row can draw a strip. A component
- * has no checks, so a bar stands for the state it was in: operational,
- * degraded or out, the worst of the bar's span. Two things move a
- * component's state. The configuration, read at start: every change found
- * there is recorded with the time it was seen. And incidents that name the
- * component with a state, for as long as each was open, read from the
- * files whenever the strip is drawn.
+ * A component's states over time, so its row can draw a strip. Every place
+ * that moves a component's state records the move here: the owner by hand,
+ * the vendor's page, an import, a component made. A component has no
+ * checks, so a bucket stands for the state it was in: operational, degraded
+ * or down, the worst of the bucket's span.
  */
 
-const RANK: Record<ComponentState, number> = {
-  operational: 0,
-  degraded: 1,
-  partial: 2,
-  major: 3,
-};
+type ComponentStatus = "up" | "slow" | "down";
 
-/** Notes each component's configured state when it differs from the last one noted. */
-export function recordComponentStates(
-  db: Database.Database,
-  sites: Array<Pick<SiteConfig, "name" | "components">>,
-  now: number,
+/** Kept a little over the longest range a page shows. */
+const KEEP_MS = 400 * 24 * 60 * 60 * 1000;
+
+/** Notes that a component is in this state from `at` on. */
+export function recordComponentState(
+  db: Db,
+  monitorId: string,
+  status: ComponentStatus,
+  at: number,
 ): void {
-  const last = db.prepare(
-    `SELECT state FROM component_state WHERE site = ? AND component = ?
-     ORDER BY at DESC LIMIT 1`,
-  );
-  const insert = db.prepare(
-    "INSERT OR REPLACE INTO component_state (site, component, state, at) VALUES (?, ?, ?, ?)",
-  );
-  for (const site of sites)
-    for (const c of site.components) {
-      const row = last.get(site.name, c.name) as { state: string } | undefined;
-      if (row?.state !== c.state) insert.run(site.name, c.name, c.state, now);
-    }
+  db.insert(componentState)
+    .values({ monitorId, status, at })
+    .onConflictDoUpdate({
+      target: [componentState.monitorId, componentState.at],
+      set: { status },
+    })
+    .run();
 }
 
-interface Change {
-  at: number;
-  state: ComponentState;
-}
+const WORSE: Record<ComponentStatus, number> = { up: 0, slow: 1, down: 2 };
 
 /**
- * The component's strip over a range: in each bar the worst state it was
- * in, as a bucket of one check that passed (operational), passed slowly
- * (degraded) or failed (an outage); before its history begins, empty.
+ * The component's strip over a range: in each bucket the worst state it
+ * was in, as a bucket of one check that passed (up), passed slowly
+ * (degraded) or failed (down); before its history begins, empty.
  */
 export function componentBuckets(
-  db: Database.Database,
-  site: string,
-  component: string,
-  incidents: IncidentView[],
+  db: Db,
+  monitorId: string,
   spec: RangeSpec,
   now: number,
 ): Bucket[] {
   const { start } = rangeWindow(spec, now);
+  // The state it was in when the range began, then every change in it.
+  const before = db
+    .select()
+    .from(componentState)
+    .where(
+      and(
+        eq(componentState.monitorId, monitorId),
+        lt(componentState.at, start),
+      ),
+    )
+    .orderBy(desc(componentState.at))
+    .limit(1)
+    .get();
   const changes = db
-    .prepare(
-      `SELECT at, state FROM component_state
-       WHERE site = ? AND component = ? AND at <= ? ORDER BY at`,
+    .select()
+    .from(componentState)
+    .where(
+      and(
+        eq(componentState.monitorId, monitorId),
+        gte(componentState.at, start),
+        lte(componentState.at, now),
+      ),
     )
-    .all(site, component, now) as Change[];
-  const spans = incidents
-    .filter(
-      (v) =>
-        v.kind === "incident" &&
-        v.startedAt <= now &&
-        (v.states[component] ?? "none") !== "none",
-    )
-    .map((v) => ({
-      from: v.startedAt,
-      to: v.resolvedAt ?? now + 1,
-      state: v.states[component] as ComponentState,
-    }));
-  const first = changes[0]?.at ?? Infinity;
+    .orderBy(asc(componentState.at))
+    .all();
   const buckets: Bucket[] = [];
+  let state: ComponentStatus | null = before?.status ?? null;
   let next = 0;
-  let configured: ComponentState | null = null;
   for (let i = 0; i < spec.buckets; i++) {
     const ts = start + i * spec.bucketMs;
-    const end = ts + spec.bucketMs;
-    // The configured state the bar begins in, then every change inside it.
-    while (next < changes.length && changes[next].at <= ts)
-      configured = changes[next++].state;
-    let worst: ComponentState | null = ts <= now ? configured : null;
-    while (next < changes.length && changes[next].at < end) {
-      configured = changes[next++].state;
-      if (worst === null || RANK[configured] > RANK[worst]) worst = configured;
+    const endTs = ts + spec.bucketMs;
+    // A change right at the bucket's start is the state it begins in.
+    while (next < changes.length && changes[next].at <= ts) {
+      state = changes[next].status;
+      next++;
     }
-    for (const span of spans)
-      if (span.from < end && span.to > ts && ts <= now)
-        if (worst === null || RANK[span.state] > RANK[worst])
-          worst = span.state;
-    // Nothing is known of it before it was first in the configuration,
-    // unless an incident says something about it then.
-    if (worst === null || (end <= first && worst === "operational")) {
-      buckets.push({ ts, ...EMPTY_BUCKET });
-      continue;
+    let worst = ts <= now ? state : null;
+    while (next < changes.length && changes[next].at < endTs) {
+      state = changes[next].status;
+      if (worst === null || WORSE[state] > WORSE[worst]) worst = state;
+      next++;
     }
-    const out = worst === "partial" || worst === "major";
-    buckets.push({
-      ts,
-      ...EMPTY_BUCKET,
-      total: 1,
-      up: out ? 0 : 1,
-      slow: worst === "degraded" ? 1 : 0,
-    });
+    buckets.push(
+      worst === null
+        ? { ts, ...EMPTY_BUCKET }
+        : {
+            ts,
+            ...EMPTY_BUCKET,
+            total: 1,
+            up: worst === "down" ? 0 : 1,
+            slow: worst === "slow" ? 1 : 0,
+          },
+    );
   }
   return buckets;
 }
 
 /** Forgets states older than any range can show, keeping each component's last one. */
-export function pruneComponentStates(
-  db: Database.Database,
-  before: number,
-): number {
-  return db
-    .prepare(
-      `DELETE FROM component_state
-       WHERE at < ? AND at < (
-         SELECT MAX(at) FROM component_state AS newer
-         WHERE newer.site = component_state.site
-           AND newer.component = component_state.component
-           AND newer.at < ?)`,
-    )
-    .run(before, before).changes;
+export function pruneComponentStates(db: Db, now: number): number {
+  const cutoff = now - KEEP_MS;
+  const old = db
+    .select()
+    .from(componentState)
+    .where(lt(componentState.at, cutoff))
+    .orderBy(asc(componentState.monitorId), desc(componentState.at))
+    .all();
+  let removed = 0;
+  let last: string | null = null;
+  for (const row of old) {
+    // The newest old row still says what state the range begins in.
+    if (row.monitorId !== last) {
+      last = row.monitorId;
+      continue;
+    }
+    removed += db
+      .delete(componentState)
+      .where(
+        and(
+          eq(componentState.monitorId, row.monitorId),
+          eq(componentState.at, row.at),
+        ),
+      )
+      .run().changes;
+  }
+  return removed;
 }

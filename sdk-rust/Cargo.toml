@@ -1,0 +1,66 @@
+[package]
+name = "statoss"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Error tracking and logs for StatOSS: the sentry crate with your app's own levels, categories and fields, a tracing layer and a log facade."
+readme = "README.md"
+license = "MIT"
+authors = ["StatOSS"]
+homepage = "https://github.com/kroqdotdev/statoss-standalone"
+documentation = "https://docs.rs/statoss"
+keywords = ["statoss", "errors", "error-tracking", "logs", "sentry"]
+categories = ["development-tools::debugging", "development-tools::profiling"]
+include = ["src/**", "examples/**", "tests/**", "Cargo.toml", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[features]
+default = ["rustls"]
+# The transport. Exactly one of these is used; with several, reqwest wins.
+rustls = ["sentry/reqwest", "sentry/rustls", "dep:reqwest"]
+native-tls = ["sentry/reqwest", "sentry/native-tls", "dep:reqwest"]
+# A blocking transport on its own thread, with no tokio inside.
+ureq = ["sentry/ureq", "sentry/rustls", "dep:ureq"]
+# Errors from other crates.
+anyhow = ["sentry/anyhow", "dep:anyhow"]
+eyre = ["dep:eyre"]
+# Logs from other crates.
+tracing = ["sentry/tracing", "dep:tracing-core", "dep:tracing-subscriber"]
+log = ["sentry/log", "dep:log"]
+# Web frameworks, at the sentry version this crate uses.
+tower = ["sentry/tower-http"]
+actix = ["sentry/actix"]
+
+[dependencies]
+sentry = { version = "0.49.3", default-features = false, features = ["backtrace", "contexts", "panic", "logs"] }
+serde = "1"
+reqwest = { version = "0.13", default-features = false, optional = true }
+ureq = { version = "3", default-features = false, optional = true }
+serde_json = "1"
+anyhow = { version = "1", optional = true }
+eyre = { version = "0.6", optional = true }
+log = { version = "0.4", optional = true }
+tracing-core = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# For the examples (examples/axum_server.rs and actix_server.rs), which CI builds.
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+actix-web = { version = "4", default-features = false }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry", "fmt"] }
+sentry = { version = "0.49.3", default-features = false, features = ["test"] }
+env_logger = { version = "0.11", default-features = false }
+thiserror = "2"
+
+[[example]]
+name = "axum_server"
+required-features = ["tower", "tracing"]
+
+[[example]]
+name = "actix_server"
+required-features = ["actix"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

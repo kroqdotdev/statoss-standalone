@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/bin.ts"],
+  "sourcesContent": ["#!/usr/bin/env node\n\"use strict\";\nfunction main(argv: string[]): number {\n  if (argv.length > 5) throw new Error(\"too many\");\n  return argv.length;\n}\nmain(process.argv);\n"],
+  "mappings": ";aAEA,SAASA,EAAKC,EAAwB,CACpC,GAAIA,EAAK,OAAS,EAAG,MAAM,IAAI,MAAM,UAAU,EAC/C,OAAOA,EAAK,MACd,CACAD,EAAK,QAAQ,IAAI",
+  "names": ["main", "argv"]
+}

@@ -1,0 +1,1874 @@
+[
+  {
+    "q": "",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": []
+      }
+    },
+    "where": {
+      "sql": "1",
+      "params": {}
+    }
+  },
+  {
+    "q": "timeout",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "timeout",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%timeout%"
+      }
+    }
+  },
+  {
+    "q": "\"connection reset\"",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "connection reset",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%connection reset%"
+      }
+    }
+  },
+  {
+    "q": "/time(d)? ?out/",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "regex",
+              "value": "time(d)? ?out",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(match(body, {lq0:String}))",
+      "params": {
+        "lq0": "time(d)? ?out"
+      }
+    }
+  },
+  {
+    "q": "-healthz",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "healthz",
+              "not": true
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "NOT (lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%healthz%"
+      }
+    }
+  },
+  {
+    "q": "timeout \"connection reset\" /time(d)? ?out/ -healthz",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "timeout",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "connection reset",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "time(d)? ?out",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "healthz",
+              "not": true
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String}) AND (lower(body) LIKE {lq1:String}) AND (match(body, {lq2:String})) AND NOT (lower(body) LIKE {lq3:String})",
+      "params": {
+        "lq0": "%timeout%",
+        "lq1": "%connection reset%",
+        "lq2": "time(d)? ?out",
+        "lq3": "%healthz%"
+      }
+    }
+  },
+  {
+    "q": "service:api",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "api",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String})",
+      "params": {
+        "lq0": "api"
+      }
+    }
+  },
+  {
+    "q": "env:prod*",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "env",
+              "match": "starts",
+              "value": "prod",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(startsWith(environment, {lq0:String}))",
+      "params": {
+        "lq0": "prod"
+      }
+    }
+  },
+  {
+    "q": "release:*-rc",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "release",
+              "match": "ends",
+              "value": "-rc",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(endsWith(release, {lq0:String}))",
+      "params": {
+        "lq0": "-rc"
+      }
+    }
+  },
+  {
+    "q": "http.route:*users*",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "http.route",
+              "match": "holds",
+              "value": "users",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(position(attributes[{lq0:String}], {lq1:String}) > 0)",
+      "params": {
+        "lq0": "http.route",
+        "lq1": "users"
+      }
+    }
+  },
+  {
+    "q": "user.name:\"Ada Lovelace\"",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "user.name",
+              "match": "is",
+              "value": "Ada Lovelace",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String})",
+      "params": {
+        "lq0": "user.name",
+        "lq1": "Ada Lovelace"
+      }
+    }
+  },
+  {
+    "q": "status:>=500",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "compare",
+              "key": "status",
+              "op": ">=",
+              "value": 500,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(toFloat64OrNull(attributes[{lq0:String}]) >= {lq1:Float64})",
+      "params": {
+        "lq0": "status",
+        "lq1": 500
+      }
+    }
+  },
+  {
+    "q": "dur:<0.5",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "compare",
+              "key": "dur",
+              "op": "<",
+              "value": 0.5,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(toFloat64OrNull(attributes[{lq0:String}]) < {lq1:Float64})",
+      "params": {
+        "lq0": "dur",
+        "lq1": 0.5
+      }
+    }
+  },
+  {
+    "q": "path:/^\\/api/",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "fieldRegex",
+              "key": "path",
+              "value": "^\\/api",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(match(attributes[{lq0:String}], {lq1:String}))",
+      "params": {
+        "lq0": "path",
+        "lq1": "^\\/api"
+      }
+    }
+  },
+  {
+    "q": "has:user.id",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "has",
+              "key": "user.id",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(mapContains(attributes, {lq0:String}))",
+      "params": {
+        "lq0": "user.id"
+      }
+    }
+  },
+  {
+    "q": "-has:service",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "has",
+              "key": "service",
+              "not": true
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "NOT (service != '')",
+      "params": {}
+    }
+  },
+  {
+    "q": "trace:ABC",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "trace",
+              "match": "is",
+              "value": "abc",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(trace_id = {lq0:String})",
+      "params": {
+        "lq0": "abc"
+      }
+    }
+  },
+  {
+    "q": "service:api env:prod* release:*-rc http.route:*users* user.name:\"Ada Lovelace\" status:>=500 dur:<0.5 path:/^\\/api/ has:user.id -has:service trace:ABC",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "api",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "env",
+              "match": "starts",
+              "value": "prod",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "release",
+              "match": "ends",
+              "value": "-rc",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "http.route",
+              "match": "holds",
+              "value": "users",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "user.name",
+              "match": "is",
+              "value": "Ada Lovelace",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "compare",
+              "key": "status",
+              "op": ">=",
+              "value": 500,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "compare",
+              "key": "dur",
+              "op": "<",
+              "value": 0.5,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "fieldRegex",
+              "key": "path",
+              "value": "^\\/api",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "has",
+              "key": "user.id",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "has",
+              "key": "service",
+              "not": true
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "trace",
+              "match": "is",
+              "value": "abc",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String}) AND (startsWith(environment, {lq1:String})) AND (endsWith(release, {lq2:String})) AND (position(attributes[{lq3:String}], {lq4:String}) > 0) AND (attributes[{lq5:String}] = {lq6:String}) AND (toFloat64OrNull(attributes[{lq7:String}]) >= {lq8:Float64}) AND (toFloat64OrNull(attributes[{lq9:String}]) < {lq10:Float64}) AND (match(attributes[{lq11:String}], {lq12:String})) AND (mapContains(attributes, {lq13:String})) AND NOT (service != '') AND (trace_id = {lq14:String})",
+      "params": {
+        "lq0": "api",
+        "lq1": "prod",
+        "lq2": "-rc",
+        "lq3": "http.route",
+        "lq4": "users",
+        "lq5": "user.name",
+        "lq6": "Ada Lovelace",
+        "lq7": "status",
+        "lq8": 500,
+        "lq9": "dur",
+        "lq10": 0.5,
+        "lq11": "path",
+        "lq12": "^\\/api",
+        "lq13": "user.id",
+        "lq14": "abc"
+      }
+    }
+  },
+  {
+    "q": "level:error",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 20,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8})",
+      "params": {
+        "lq0": 17,
+        "lq1": 20
+      }
+    }
+  },
+  {
+    "q": "level:>=warn",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 13,
+              "to": 24,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8})",
+      "params": {
+        "lq0": 13,
+        "lq1": 24
+      }
+    }
+  },
+  {
+    "q": "level:<info",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 1,
+              "to": 8,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8})",
+      "params": {
+        "lq0": 1,
+        "lq1": 8
+      }
+    }
+  },
+  {
+    "q": "level:17",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 17,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8})",
+      "params": {
+        "lq0": 17,
+        "lq1": 17
+      }
+    }
+  },
+  {
+    "q": "level:payment-failed",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "levelName",
+              "value": "payment-failed",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(severity_text) = {lq0:String})",
+      "params": {
+        "lq0": "payment-failed"
+      }
+    }
+  },
+  {
+    "q": "level:error level:>=warn level:<info level:17 level:payment-failed",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 20,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 13,
+              "to": 24,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 1,
+              "to": 8,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 17,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "levelName",
+              "value": "payment-failed",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8}) AND (severity_number BETWEEN {lq2:UInt8} AND {lq3:UInt8}) AND (severity_number BETWEEN {lq4:UInt8} AND {lq5:UInt8}) AND (severity_number BETWEEN {lq6:UInt8} AND {lq7:UInt8}) AND (lower(severity_text) = {lq8:String})",
+      "params": {
+        "lq0": 17,
+        "lq1": 20,
+        "lq2": 13,
+        "lq3": 24,
+        "lq4": 1,
+        "lq5": 8,
+        "lq6": 17,
+        "lq7": 17,
+        "lq8": "payment-failed"
+      }
+    }
+  },
+  {
+    "q": "a OR b c",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "a",
+              "not": false
+            },
+            {
+              "kind": "text",
+              "value": "b",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "c",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "((lower(body) LIKE {lq0:String}) OR (lower(body) LIKE {lq1:String})) AND (lower(body) LIKE {lq2:String})",
+      "params": {
+        "lq0": "%a%",
+        "lq1": "%b%",
+        "lq2": "%c%"
+      }
+    }
+  },
+  {
+    "q": "OR",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "OR",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%or%"
+      }
+    }
+  },
+  {
+    "q": "a OR",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "a",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "OR",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String}) AND (lower(body) LIKE {lq1:String})",
+      "params": {
+        "lq0": "%a%",
+        "lq1": "%or%"
+      }
+    }
+  },
+  {
+    "q": "12:30:01 https://example.com/x error: C3:x",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "12:30:01",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "https://example.com/x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "error:",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "C3",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String}) AND (lower(body) LIKE {lq1:String}) AND (lower(body) LIKE {lq2:String}) AND (attributes[{lq3:String}] = {lq4:String})",
+      "params": {
+        "lq0": "%12:30:01%",
+        "lq1": "%https://example.com/x%",
+        "lq2": "%error:%",
+        "lq3": "C3",
+        "lq4": "x"
+      }
+    }
+  },
+  {
+    "q": "/time ?out/i /(?i)fail/ path:/^\\/API/i",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "regex",
+              "value": "(?i)time ?out",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "(?i)fail",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "fieldRegex",
+              "key": "path",
+              "value": "(?i)^\\/API",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(match(body, {lq0:String})) AND (match(body, {lq1:String})) AND (match(attributes[{lq2:String}], {lq3:String}))",
+      "params": {
+        "lq0": "(?i)time ?out",
+        "lq1": "(?i)fail",
+        "lq2": "path",
+        "lq3": "(?i)^\\/API"
+      }
+    }
+  },
+  {
+    "q": "\"half written",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "half written",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%half written%"
+      }
+    }
+  },
+  {
+    "q": "pattern:123",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "pattern",
+              "hash": "123",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(pattern_hash = {lq0:UInt64})",
+      "params": {
+        "lq0": "123"
+      }
+    }
+  },
+  {
+    "q": "level:<trace",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 1,
+              "to": 0,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(0)",
+      "params": {}
+    }
+  },
+  {
+    "q": "key:value",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "key",
+              "match": "is",
+              "value": "value",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String})",
+      "params": {
+        "lq0": "key",
+        "lq1": "value"
+      }
+    }
+  },
+  {
+    "q": "key:>500",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "compare",
+              "key": "key",
+              "op": ">",
+              "value": 500,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(toFloat64OrNull(attributes[{lq0:String}]) > {lq1:Float64})",
+      "params": {
+        "lq0": "key",
+        "lq1": 500
+      }
+    }
+  },
+  {
+    "q": "key:<=0.5",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "compare",
+              "key": "key",
+              "op": "<=",
+              "value": 0.5,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(toFloat64OrNull(attributes[{lq0:String}]) <= {lq1:Float64})",
+      "params": {
+        "lq0": "key",
+        "lq1": 0.5
+      }
+    }
+  },
+  {
+    "q": "key:/regex/",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "fieldRegex",
+              "key": "key",
+              "value": "regex",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(match(attributes[{lq0:String}], {lq1:String}))",
+      "params": {
+        "lq0": "key",
+        "lq1": "regex"
+      }
+    }
+  },
+  {
+    "q": "has:key",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "has",
+              "key": "key",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(mapContains(attributes, {lq0:String}))",
+      "params": {
+        "lq0": "key"
+      }
+    }
+  },
+  {
+    "q": "-term",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "term",
+              "not": true
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "NOT (lower(body) LIKE {lq0:String})",
+      "params": {
+        "lq0": "%term%"
+      }
+    }
+  },
+  {
+    "q": "-service:api",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "api",
+              "not": true
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "NOT (service = {lq0:String})",
+      "params": {
+        "lq0": "api"
+      }
+    }
+  },
+  {
+    "q": "service:x env:x release:x source:x trace:x",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "env",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "release",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "source",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "trace",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String}) AND (environment = {lq1:String}) AND (release = {lq2:String}) AND (source = {lq3:String}) AND (trace_id = {lq4:String})",
+      "params": {
+        "lq0": "x",
+        "lq1": "x",
+        "lq2": "x",
+        "lq3": "x",
+        "lq4": "x"
+      }
+    }
+  },
+  {
+    "q": "constructor:x has:constructor constructor:>1",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "constructor",
+              "match": "is",
+              "value": "x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "has",
+              "key": "constructor",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "compare",
+              "key": "constructor",
+              "op": ">",
+              "value": 1,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String}) AND (mapContains(attributes, {lq2:String})) AND (toFloat64OrNull(attributes[{lq3:String}]) > {lq4:Float64})",
+      "params": {
+        "lq0": "constructor",
+        "lq1": "x",
+        "lq2": "constructor",
+        "lq3": "constructor",
+        "lq4": 1
+      }
+    }
+  },
+  {
+    "q": "Timeout -healthz service:api status:>=500 has:user.id level:error \"50%_off\"",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "text",
+              "value": "Timeout",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "healthz",
+              "not": true
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "api",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "compare",
+              "key": "status",
+              "op": ">=",
+              "value": 500,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "has",
+              "key": "user.id",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 20,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "50%_off",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(lower(body) LIKE {lq0:String}) AND NOT (lower(body) LIKE {lq1:String}) AND (service = {lq2:String}) AND (toFloat64OrNull(attributes[{lq3:String}]) >= {lq4:Float64}) AND (mapContains(attributes, {lq5:String})) AND (severity_number BETWEEN {lq6:UInt8} AND {lq7:UInt8}) AND (lower(body) LIKE {lq8:String})",
+      "params": {
+        "lq0": "%timeout%",
+        "lq1": "%healthz%",
+        "lq2": "api",
+        "lq3": "status",
+        "lq4": 500,
+        "lq5": "user.id",
+        "lq6": 17,
+        "lq7": 20,
+        "lq8": "%50\\%\\_off%"
+      }
+    }
+  },
+  {
+    "q": "service:api level:>=warn",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "api",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 13,
+              "to": 24,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String}) AND (severity_number BETWEEN {lq1:UInt8} AND {lq2:UInt8})",
+      "params": {
+        "lq0": "api",
+        "lq1": 13,
+        "lq2": 24
+      }
+    }
+  },
+  {
+    "q": "service:checkout level:>=error",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "checkout",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 24,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String}) AND (severity_number BETWEEN {lq1:UInt8} AND {lq2:UInt8})",
+      "params": {
+        "lq0": "checkout",
+        "lq1": 17,
+        "lq2": 24
+      }
+    }
+  },
+  {
+    "q": "level:error timeout",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 20,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "timeout",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8}) AND (lower(body) LIKE {lq2:String})",
+      "params": {
+        "lq0": 17,
+        "lq1": 20,
+        "lq2": "%timeout%"
+      }
+    }
+  },
+  {
+    "q": "level:error \"timed out\"",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 20,
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "text",
+              "value": "timed out",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8}) AND (lower(body) LIKE {lq2:String})",
+      "params": {
+        "lq0": 17,
+        "lq1": 20,
+        "lq2": "%timed out%"
+      }
+    }
+  },
+  {
+    "q": "route:/pay",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "/pay",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String})",
+      "params": {
+        "lq0": "route",
+        "lq1": "/pay"
+      }
+    }
+  },
+  {
+    "q": "service:pay",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "service",
+              "match": "is",
+              "value": "pay",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(service = {lq0:String})",
+      "params": {
+        "lq0": "pay"
+      }
+    }
+  },
+  {
+    "q": "level:>=error",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "level",
+              "from": 17,
+              "to": 24,
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(severity_number BETWEEN {lq0:UInt8} AND {lq1:UInt8})",
+      "params": {
+        "lq0": 17,
+        "lq1": 24
+      }
+    }
+  },
+  {
+    "q": "route:\"*\" route:\"*.js\" route:\"app*\" route:\"/api/\" route:\"/x/i\" route:\">5\" route:\"<=0.5\"",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "*",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "*.js",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "app*",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "/api/",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "/x/i",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": ">5",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "<=0.5",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String}) AND (attributes[{lq2:String}] = {lq3:String}) AND (attributes[{lq4:String}] = {lq5:String}) AND (attributes[{lq6:String}] = {lq7:String}) AND (attributes[{lq8:String}] = {lq9:String}) AND (attributes[{lq10:String}] = {lq11:String}) AND (attributes[{lq12:String}] = {lq13:String})",
+      "params": {
+        "lq0": "route",
+        "lq1": "*",
+        "lq2": "route",
+        "lq3": "*.js",
+        "lq4": "route",
+        "lq5": "app*",
+        "lq6": "route",
+        "lq7": "/api/",
+        "lq8": "route",
+        "lq9": "/x/i",
+        "lq10": "route",
+        "lq11": ">5",
+        "lq12": "route",
+        "lq13": "<=0.5"
+      }
+    }
+  },
+  {
+    "q": "route:/api/cart",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "route",
+              "match": "is",
+              "value": "/api/cart",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String})",
+      "params": {
+        "lq0": "route",
+        "lq1": "/api/cart"
+      }
+    }
+  },
+  {
+    "q": "/(?i)time ?out/ /TIME ?OUT/i /[*+]+x/ /a+?b/ /\\++/ /(?<name>a)b/ /(?:ab)+/ /\\d{3}/",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "regex",
+              "value": "(?i)time ?out",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "(?i)TIME ?OUT",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "[*+]+x",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "a+?b",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "\\++",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "(?<name>a)b",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "(?:ab)+",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "regex",
+              "value": "\\d{3}",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(match(body, {lq0:String})) AND (match(body, {lq1:String})) AND (match(body, {lq2:String})) AND (match(body, {lq3:String})) AND (match(body, {lq4:String})) AND (match(body, {lq5:String})) AND (match(body, {lq6:String})) AND (match(body, {lq7:String}))",
+      "params": {
+        "lq0": "(?i)time ?out",
+        "lq1": "(?i)TIME ?OUT",
+        "lq2": "[*+]+x",
+        "lq3": "a+?b",
+        "lq4": "\\++",
+        "lq5": "(?<name>a)b",
+        "lq6": "(?:ab)+",
+        "lq7": "\\d{3}"
+      }
+    }
+  },
+  {
+    "q": "user.name:Ada env:production",
+    "parsed": {
+      "ok": true,
+      "query": {
+        "clauses": [
+          [
+            {
+              "kind": "field",
+              "key": "user.name",
+              "match": "is",
+              "value": "Ada",
+              "not": false
+            }
+          ],
+          [
+            {
+              "kind": "field",
+              "key": "env",
+              "match": "is",
+              "value": "production",
+              "not": false
+            }
+          ]
+        ]
+      }
+    },
+    "where": {
+      "sql": "(attributes[{lq0:String}] = {lq1:String}) AND (environment = {lq2:String})",
+      "params": {
+        "lq0": "user.name",
+        "lq1": "Ada",
+        "lq2": "production"
+      }
+    }
+  },
+  {
+    "q": "/(/",
+    "parsed": {
+      "ok": false,
+      "error": "/(/ is not a regular expression."
+    },
+    "where": null
+  },
+  {
+    "q": "level:>=loud",
+    "parsed": {
+      "ok": false,
+      "error": "level:>= takes trace, debug, info, warn, error or fatal."
+    },
+    "where": null
+  },
+  {
+    "q": "level:30",
+    "parsed": {
+      "ok": false,
+      "error": "level: takes a severity from 1 to 24."
+    },
+    "where": null
+  },
+  {
+    "q": "pattern:abc",
+    "parsed": {
+      "ok": false,
+      "error": "pattern: takes a pattern's number."
+    },
+    "where": null
+  },
+  {
+    "q": "service:>5",
+    "parsed": {
+      "ok": false,
+      "error": "service: is not a number."
+    },
+    "where": null
+  },
+  {
+    "q": "/time(?=out)/",
+    "parsed": {
+      "ok": false,
+      "error": "A regular expression in a search cannot look ahead or behind ((?=, (?!, (?<=, (?<!)."
+    },
+    "where": null
+  },
+  {
+    "q": "/(a)\\1/",
+    "parsed": {
+      "ok": false,
+      "error": "A regular expression in a search cannot refer back to a group (\\1, \\k<name>)."
+    },
+    "where": null
+  },
+  {
+    "q": "/(?>ab)c/",
+    "parsed": {
+      "ok": false,
+      "error": "A regular expression in a search cannot use atomic groups ((?>)."
+    },
+    "where": null
+  },
+  {
+    "q": "/a*+/",
+    "parsed": {
+      "ok": false,
+      "error": "A regular expression in a search cannot use possessive repeats (*+, ++, ?+)."
+    },
+    "where": null
+  },
+  {
+    "q": "w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30",
+    "parsed": {
+      "ok": false,
+      "error": "A search has at most 30 terms."
+    },
+    "where": null
+  }
+]

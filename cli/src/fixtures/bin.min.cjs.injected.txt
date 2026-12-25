@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+"use strict";
+!function(){try{var e="undefined"!=typeof window?window:"undefined"!=typeof global?global:"undefined"!=typeof globalThis?globalThis:"undefined"!=typeof self?self:{},n=(new e.Error).stack;n&&(e._sentryDebugIds=e._sentryDebugIds||{},e._sentryDebugIds[n]="480bedcc-1964-50b2-90c7-64f5e077a679")}catch(e){}}();
+function r(n){if(n.length>5)throw new Error("too many");return n.length}r(process.argv);
+//# sourceMappingURL=bin.min.cjs.map
+
+//# debugId=480bedcc-1964-50b2-90c7-64f5e077a679

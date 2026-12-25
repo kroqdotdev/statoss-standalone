@@ -1,12 +1,16 @@
+# New releases wait a week (cooldown), so a hijacked one is usually pulled
+# before it reaches us. Security fixes do not wait.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
-      all:
-        patterns: ["*"]
+      minor-and-patch:
+        update-types: [minor, patch]
     ignore:
       # typescript-eslint (through eslint-config-next) supports TypeScript
       # below 6.1 only. Lift this once it supports 7.
@@ -21,7 +25,37 @@ updates:
       # Dockerfile. Move this with the runtime.
       - dependency-name: "@types/node"
         versions: [">=23"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # A new Node major is a decision of its own, not a weekly bump.
+  - package-ecosystem: docker
+    directories: [/, /intake, /prober]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+
+  # ClickHouse and Caddy in docker-compose.yml. ClickHouse stays on its
+  # long-term release until somebody has tried the next one.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: clickhouse/clickhouse-server
+        update-types:
+          ["version-update:semver-major", "version-update:semver-minor"]

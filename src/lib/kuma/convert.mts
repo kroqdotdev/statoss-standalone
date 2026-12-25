@@ -614,7 +614,7 @@ export function convertKuma(
             s("smtpUsername") !== String(main.smtpUsername ?? "").trim()
           )
             note(
-              `it is sent through ${String(main.smtpHost).trim()} here, the one SMTP server a configuration has.`,
+              `it is sent through ${String(main.smtpHost).trim()} here, the one mail server StatOSS sends through.`,
             );
         }
         return {
@@ -687,7 +687,7 @@ export function convertKuma(
           `${label}: new secret that signs each delivery`,
         );
         note(
-          "the receiver gets StatOSS's JSON body, signed with a new secret, not Kuma's. See the webhook part of Monitor types in the README.",
+          "the receiver gets StatOSS's JSON body, signed with a new secret, not Kuma's. See The webhook at /docs/alerts on your server.",
         );
         return {
           ok: {
@@ -1018,7 +1018,7 @@ export function convertKuma(
     };
     if (m.upsideDown && m.type !== "manual")
       return {
-        skip: "it is in upside down mode, which the standalone does not have",
+        skip: "it is in upside down mode, which StatOSS does not have",
       };
     const entry = (type: string, interval?: number): Entry => ({
       kumaId: m.id,
@@ -1042,15 +1042,15 @@ export function convertKuma(
       const auth = m.authMethod;
       if (auth === "oauth2-cc")
         return {
-          skip: "it signs in with OAuth2 client credentials, which the standalone cannot do",
+          skip: "it signs in with OAuth2 client credentials, which StatOSS cannot do",
         };
       if (auth === "ntlm")
         return {
-          skip: "it signs in with NTLM, which the standalone cannot do",
+          skip: "it signs in with NTLM, which StatOSS cannot do",
         };
       if (auth === "mtls")
         return {
-          skip: "it sends a client certificate, which the standalone cannot do",
+          skip: "it sends a client certificate, which StatOSS cannot do",
         };
       const status = statusRule(m.acceptedStatusCodes);
       if (status.skip) return { skip: status.skip };
@@ -1210,7 +1210,7 @@ export function convertKuma(
           return { skip: "it has no port" };
         if (m.expectedTlsAlert && m.expectedTlsAlert !== "none")
           return {
-            skip: "it expects a TLS alert, which the standalone does not check",
+            skip: "it expects a TLS alert, which StatOSS does not check",
           };
         fields.push(
           { key: "host", value: host.ok },
@@ -1679,7 +1679,7 @@ export function convertKuma(
 
   if (data.pinnedIncidents > 0)
     general.push(
-      `Kuma had ${plural(data.pinnedIncidents, "incident")} pinned to a status page. Write the ones you want as incident files (see Incidents in the README).`,
+      `Kuma had ${plural(data.pinnedIncidents, "incident")} pinned to a status page. Write the ones you want in the dashboard, or as incident files next to config.yaml.`,
     );
   const resending = data.monitors.filter(
     (m) => m.resendInterval > 0 && !isPaused(m),

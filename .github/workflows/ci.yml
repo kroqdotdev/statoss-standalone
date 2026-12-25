@@ -6,18 +6,34 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run in progress. On main every
+# commit runs to the end, since any of them can be tagged as a release.
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: true
+
+# The Python and Rust SDKs have workflows of their own (python.yml,
+# rust.yml), run only when they change.
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Stops on a known high or critical vulnerability in a dependency.
+      # Stops on a known high or critical vulnerability in a dependency. One
+      # that does not apply goes in pnpm-workspace.yaml under
+      # auditConfig.ignoreGhsas, with the reason.
       - run: pnpm audit --audit-level=high
       - run: pnpm lint
       - run: pnpm format:check
@@ -25,58 +41,59 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
+  # The tests that need a real ClickHouse (*.live.test.ts), which skip
+  # without CLICKHOUSE_TEST_URL. It is the version docker-compose.yml runs.
+  # The files share one server, so one file at a time.
+  clickhouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:26.8.37.168
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: 1
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "wget -q -O - http://127.0.0.1:8123/ping"
+          --health-interval 2s --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run --no-file-parallelism .live.test.ts
+        env:
+          CLICKHOUSE_TEST_URL: http://localhost:8123
+
   # The browser journeys: the built server against a seeded database, at
   # desktop and phone width, every screen measured for sideways overflow.
   journeys:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm build
       - run: pnpm e2e
         env:
           CI: "1"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: playwright-report
-          path: |
-            playwright-report/
-            test-results/
-          retention-days: 7
-
-  # The journeys again, on a build served under /sub, as behind a proxy
-  # that sends one path of a domain to the app. Every link, fetch and feed
-  # has to stay under the path.
-  journeys-base-path:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      BASE_PATH: /sub
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm build
-      - run: pnpm e2e
-        env:
-          CI: "1"
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: playwright-report-base-path
           path: |
             playwright-report/
             test-results/

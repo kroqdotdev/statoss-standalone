@@ -1,6 +1,21 @@
 .next
 node_modules
 pnpm-lock.yaml
+drizzle/meta
+data
+.playwright-mcp
 .e2e
-test-results
 playwright-report
+test-results
+.claude
+src/lib/source-map-fixtures
+# The Python SDK's local environment and caches.
+sdk-python/.venv
+sdk-python/.mypy_cache
+sdk-python/.pytest_cache
+sdk-python/.ruff_cache
+sdk-python/dist
+# The Rust SDK's build output.
+sdk-rust/target
+# Bundles the CLI injects into, kept byte for byte.
+cli/src/fixtures

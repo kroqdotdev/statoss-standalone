@@ -1,0 +1,51 @@
+name: Rust SDK
+
+# The Rust SDK (sdk-rust/) has its own workflow, run only when it changes,
+# so the app's CI never waits on it.
+on:
+  pull_request:
+    paths: ["sdk-rust/**", ".github/workflows/rust.yml"]
+  push:
+    branches: [main]
+    paths: ["sdk-rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    # The Rust SDK (sdk-rust/): format, lints and tests on stable, and a check
+    # on the oldest Rust it supports (the rust-version in its Cargo.toml, which
+    # Cargo.lock is resolved for). The tests
+    # start a small HTTP server on localhost and check the envelopes it gets.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: sdk-rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" --profile minimal
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            sdk-rust/target
+          key: rust-${{ hashFiles('sdk-rust/Cargo.lock') }}
+          restore-keys: rust-
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked --all-features
+      # The programs in examples/, two of which the README shows (a test holds
+      # it to them): axum and actix-web apps that use the crate as documented.
+      - name: The examples build
+        run: cargo +stable build --locked --examples --all-features
+      - name: The oldest Rust it supports
+        run: cargo +"$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" check --locked --all-features

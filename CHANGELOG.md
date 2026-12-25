@@ -2,6 +2,44 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 1.0.0 - Unreleased
+
+StatOSS is now a whole monitoring server: a dashboard with accounts and teams, status pages, probers, on-call, and errors and logs. Pages and monitors are kept in the database and changed in the dashboard or over the API. A `config.yaml` still works, and a 0.x installation upgrades in place: see [UPGRADING.md](UPGRADING.md).
+
+### Added
+
+- A dashboard at `/app`, with accounts, teams, roles and invitations. The first account made is the administrator. Sign-up is by invitation until the `signup` setting says otherwise.
+- Sign-in with email and password, two-factor codes, Google, GitHub and single sign-on.
+- Any number of teams and status pages on one server, on paths, on names under `ROOT_DOMAIN` and on custom domains.
+- Incidents and maintenance written in the dashboard, with updates to subscribers by email, Slack, Discord and webhook.
+- On-call: schedules, escalation, and alert sources that take PagerDuty's and Opsgenie's formats.
+- Error tracking and logs, off until the `errors` profile of `docker-compose.yml` is on. They take Sentry's SDKs, `@statoss/sdk`, OpenTelemetry and log drains, and need ClickHouse.
+- Probers: checks from other places, with the image `ghcr.io/kroqdotdev/statoss-prober`.
+- A REST API, an MCP server, a command line tool and SDKs for JavaScript, Python and Rust.
+- Server settings, in the environment, in `config.yaml` or in the dashboard. `.env.example` lists every variable.
+- The `proxy` profile of `docker-compose.yml`: Caddy with automatic certificates, for custom domains too.
+- Images `statoss-standalone-intake` and `statoss-prober`, for amd64 and arm64 like the app's.
+- `docker-compose.yml` maps `host.docker.internal` to the machine, so a check can reach a service on the same machine there. `localhost` in a check is the container itself.
+
+### Changed
+
+- The database is `/data/statoss.db` in the image, instead of `/data/status.db`.
+- The server makes its own secrets on the first start and keeps them in `secrets.json` next to the database. Keep a copy: without it the stored passwords and tokens cannot be read.
+- `docker-compose.yml` makes `./data` writable for the app by itself.
+- The image tag `latest` is the newest release. It followed `main` before.
+- Incident updates and maintenance notices go to a page's subscribers instead of its alert destinations. `alerts.updates` and `alerts.vendors` in `config.yaml` are no longer read.
+- `status.json` has a new shape: `page` instead of `site`, components among the monitors, and no `budget` or `deploys`. UPGRADING.md lists every change.
+- `import-kuma --apply` writes the pages and monitors into the database. Without it, it prints a `config.yaml` as before.
+
+### Removed
+
+- `BASE_PATH`. The app is served at the root of a domain.
+- A component's `description` and a page's `url` in `config.yaml`. The log says when the file has them.
+
+### Fixed
+
+- A domain whose ending has no RDAP server, such as .de or .eu, no longer fails as not registered. Its check passes and shows no date, as for a registry that publishes none.
+
 ## 0.5.1 - 2026-12-02
 
 ### Security

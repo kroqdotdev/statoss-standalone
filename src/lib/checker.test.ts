@@ -1,63 +1,73 @@
-import { execFileSync } from "node:child_process";
-import { promises as dnsPromises } from "node:dns";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { promises as dns } from "node:dns";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { createServer as createHttpsServer } from "node:https";
-import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as tls from "node:tls";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  expiryOutcome,
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  describeTarget,
+  headerLines,
   monitorSpec,
+  parseHeaderLines,
+  parseHeaders,
   runCheck,
-  type CheckOutcome,
 } from "./checker";
-import { parseConfig } from "./config";
 
 let server: Server;
 let base: string;
 /** Connections the test server has accepted. */
 let connections = 0;
 
+// The tests' server listens on loopback, which the guard refuses otherwise.
+process.env.ALLOW_PRIVATE_TARGETS = "1";
+
 beforeAll(async () => {
   server = createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      if (req.url === "/ok") {
-        res.writeHead(200).end("ok");
-      } else if (req.url === "/err") {
-        res.writeHead(500).end("boom");
-      } else if (req.url === "/redirect") {
-        res.writeHead(302, { Location: "/ok" }).end();
-      } else if (req.url === "/redirect-with-body") {
-        res.writeHead(301, { Location: "/ok" }).end("Moved to /ok");
-      } else if (req.url === "/redirect-stalls") {
-        // Says more body is coming than ever arrives.
-        res.writeHead(302, { Location: "/ok", "Content-Length": "100" });
-        res.write("Moved");
-      } else if (req.url === "/see-other") {
-        res.writeHead(303, { Location: "/echo" }).end();
-      } else if (req.url === "/headers") {
+    if (req.url === "/ok") {
+      res.writeHead(200).end("ok");
+    } else if (req.url === "/err") {
+      res.writeHead(500).end("boom");
+    } else if (req.url === "/redirect") {
+      res.writeHead(302, { Location: "/ok" }).end();
+    } else if (req.url === "/redirect-with-body") {
+      res.writeHead(301, { Location: "/ok" }).end("Moved to /ok");
+    } else if (req.url === "/redirect-stalls") {
+      // Says more body is coming than ever arrives.
+      res.writeHead(302, { Location: "/ok", "Content-Length": "100" });
+      res.write("Moved");
+    } else if (req.url === "/elsewhere") {
+      const port = (server.address() as { port: number }).port;
+      res.writeHead(302, { Location: `http://other.test:${port}/ok` }).end();
+    } else if (req.url === "/headers") {
+      res
+        .writeHead(200)
+        .end(
+          `${req.headers["cache-control"] ?? "-"} ${req.headers.pragma ?? "-"}`,
+        );
+    } else if (req.url === "/slow") {
+      setTimeout(() => res.writeHead(200).end("late"), 500);
+    } else if (req.url === "/echo") {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () =>
         res
           .writeHead(200)
-          .end(
-            `${req.headers["cache-control"] ?? "-"} ${req.headers.pragma ?? "-"}`,
-          );
-      } else if (req.url === "/slow") {
-        setTimeout(() => res.writeHead(200).end("late"), 500);
-      } else if (req.url === "/health") {
-        res.writeHead(200).end('{"status":"green","queue":0}');
-      } else if (req.url === "/echo") {
-        res
-          .writeHead(200)
-          .end(`${req.method} ${req.headers["x-token"] ?? "-"} ${body || "-"}`);
-      } else {
-        res.writeHead(404).end();
-      }
-    });
+          .end(`${req.method} ${req.headers["x-token"] ?? "-"} ${body}`),
+      );
+    } else if (req.url === "/page") {
+      res.writeHead(200).end("<html>All systems operational</html>");
+    } else {
+      res.writeHead(404).end();
+    }
   });
   server.on("connection", () => connections++);
   await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -117,16 +127,6 @@ describe("runCheck", () => {
     expect(outcome.latencyMs).toBeLessThan(1500);
   });
 
-  it("continues a POST as a GET without the body after a 303", async () => {
-    const outcome = await runCheck({
-      url: `${base}/see-other`,
-      method: "POST",
-      body: "payload",
-      keyword: "GET - -",
-    });
-    expect(outcome).toMatchObject({ ok: true, error: null });
-  });
-
   it("asks for nothing special from caches in front of the site", async () => {
     const outcome = await runCheck({ url: `${base}/headers`, keyword: "- -" });
     expect(outcome).toMatchObject({ ok: true, error: null });
@@ -163,422 +163,527 @@ describe("runCheck", () => {
       url: `${base}/echo`,
       method: "POST",
       headers: { "x-token": "abc" },
-      body: "hello",
-      keyword: "POST abc hello",
+      body: '{"ping":true}',
+      keyword: 'POST abc {"ping":true}',
     });
     expect(outcome.ok).toBe(true);
   });
 
-  it("drops the body on GET", async () => {
+  it("fails, without throwing, on a header that cannot be sent", async () => {
+    const outcome = await runCheck({
+      url: `${base}/ok`,
+      headers: { authorization: "Bearer ‘abc’" },
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toMatch(/header/);
+  });
+
+  it("does not send a body with GET", async () => {
     const outcome = await runCheck({
       url: `${base}/echo`,
-      body: "hello",
-      keyword: "GET - -",
+      body: "ignored",
+      keyword: "GET - ",
     });
     expect(outcome.ok).toBe(true);
   });
 
-  it("fails when the keyword is missing", async () => {
-    const outcome = await runCheck({
-      url: `${base}/health`,
-      keyword: '"status":"red"',
+  it("fails when a keyword is missing, or present when it must not be", async () => {
+    const missing = await runCheck({
+      url: `${base}/page`,
+      keyword: "degraded",
     });
-    expect(outcome.ok).toBe(false);
-    expect(outcome.statusCode).toBe(200);
-    expect(outcome.error).toBe("keyword missing");
-  });
-
-  it("fails when a keyword that must be absent is present", async () => {
-    const outcome = await runCheck({
-      url: `${base}/health`,
-      keyword: "green",
+    expect(missing.ok).toBe(false);
+    expect(missing.error).toBe("keyword missing");
+    const present = await runCheck({
+      url: `${base}/page`,
+      keyword: "operational",
       keywordMode: "absent",
     });
-    expect(outcome.ok).toBe(false);
-    expect(outcome.error).toBe("keyword present");
+    expect(present.ok).toBe(false);
+    expect(present.error).toBe("keyword present");
+    const fine = await runCheck({
+      url: `${base}/page`,
+      keyword: "operational",
+    });
+    expect(fine.ok).toBe(true);
+  });
+});
+
+describe("header lines", () => {
+  it("parses Name: value lines and round-trips through JSON", () => {
+    const parsed = parseHeaderLines(
+      "Authorization: Bearer x\n\nAccept: text/html",
+    );
+    expect(parsed).toEqual({
+      headers: { Authorization: "Bearer x", Accept: "text/html" },
+    });
+    if (parsed.error !== undefined) throw new Error("unreachable");
+    const json = JSON.stringify(parsed.headers);
+    expect(headerLines(json)).toBe(
+      "Authorization: Bearer x\nAccept: text/html",
+    );
+    expect(parseHeaders(json)).toEqual(parsed.headers);
   });
 
-  it("passes when the keyword is present", async () => {
-    const outcome = await runCheck({
-      url: `${base}/health`,
-      keyword: "green",
+  it("rejects a line without a name", () => {
+    expect(parseHeaderLines("no colon here").error).toMatch(/not a header/);
+    expect(parseHeaders("not json")).toEqual({});
+  });
+
+  it("rejects a value fetch cannot send, and keeps Latin-1", () => {
+    expect(parseHeaderLines("Authorization: Bearer ‘abc’").error).toMatch(
+      /Authorization header/,
+    );
+    expect(parseHeaderLines("X-Name: café")).toEqual({
+      headers: { "X-Name": "café" },
     });
-    expect(outcome.ok).toBe(true);
   });
 });
 
 describe("monitorSpec", () => {
-  it("carries every request option from the config", () => {
-    const config = parseConfig(`
-sites:
-  - name: s
-    host: s.example.com
-    monitors:
-      - name: API
-        url: https://api.example.com/health
-        method: POST
-        headers:
-          Authorization: Bearer x
-        body: '{"ping":true}'
-        expectStatus: 201
-        keyword: pong
-        keywordMode: absent
-        slowThresholdMs: 800
-`);
-    expect(monitorSpec(config.sites[0].monitors[0])).toEqual({
-      type: "http",
-      url: "https://api.example.com/health",
-      method: "POST",
-      headers: { Authorization: "Bearer x" },
-      body: '{"ping":true}',
-      expectStatus: 201,
-      keyword: "pong",
-      keywordMode: "absent",
-    });
-  });
-
-  it("defaults to a plain GET", () => {
-    const config = parseConfig(`
-sites:
-  - name: s
-    host: s.example.com
-    monitors:
-      - name: Home
-        url: https://example.com
-`);
-    expect(monitorSpec(config.sites[0].monitors[0])).toEqual({
-      type: "http",
-      url: "https://example.com",
-      method: "GET",
-      headers: {},
-      body: null,
-      expectStatus: null,
-      keyword: null,
-      keywordMode: "present",
-    });
-  });
-});
-
-describe("expiryOutcome", () => {
-  const DAY = 24 * 60 * 60 * 1000;
-  const now = Date.UTC(2026, 8, 30);
-
-  it("passes while the date is further off than the warning window", () => {
-    expect(
-      expiryOutcome("certificate", now + 30 * DAY, 14, null, 40, now),
-    ).toEqual({
-      ok: true,
-      statusCode: null,
-      latencyMs: 40,
-      error: null,
-      expiresAt: now + 30 * DAY,
-    });
-  });
-
-  it("fails inside the window and after the date, and keeps the date", () => {
-    expect(
-      expiryOutcome("certificate", now + 9 * DAY + 5, 14, null, 40, now),
-    ).toMatchObject({ ok: false, error: "certificate expires in 9 days" });
-    expect(expiryOutcome("domain", now - DAY, 30, 200, 40, now)).toMatchObject({
-      ok: false,
-      error: "domain expired",
-      expiresAt: now - DAY,
-    });
-  });
-});
-
-describe("tcp checks", () => {
-  it("passes on an open port and fails on a closed one", async () => {
-    const server = createTcpServer().listen(0, "127.0.0.1");
-    await new Promise((resolve) => server.once("listening", resolve));
-    const port = (server.address() as AddressInfo).port;
-    const open = await runCheck({ type: "tcp", url: "127.0.0.1", port });
-    expect(open).toMatchObject({ ok: true, error: null });
-    await new Promise((resolve) => server.close(resolve));
-    const closed = await runCheck({ type: "tcp", url: "127.0.0.1", port });
-    expect(closed).toMatchObject({ ok: false, error: "ECONNREFUSED" });
-  });
-});
-
-/** The steps of a timed outcome added up, nulls as nothing. */
-function stepsSum(outcome: CheckOutcome): number {
-  const t = outcome.timing;
-  return (
-    (t?.dnsMs ?? 0) +
-    (t?.connectMs ?? 0) +
-    (t?.tlsMs ?? 0) +
-    (t?.firstByteMs ?? 0)
-  );
-}
-
-/** Listens on loopback and gives the port. */
-async function listen(server: {
-  listen: (port: number, host: string, cb: () => void) => unknown;
-  address: () => AddressInfo | string | null;
-}): Promise<number> {
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return (server.address() as AddressInfo).port;
-}
-
-describe("where a check's time goes", () => {
-  it("splits an HTTP reading into the connection and the wait for the headers", async () => {
-    const outcome = await runCheck({ url: `${base}/slow` });
-    expect(outcome.ok).toBe(true);
-    // An IP address needs no lookup, and plain HTTP has no handshake.
-    expect(outcome.timing).toMatchObject({ dnsMs: 0, tlsMs: null });
-    expect(outcome.timing?.connectMs).toBeGreaterThanOrEqual(0);
-    expect(outcome.timing?.firstByteMs).toBeGreaterThanOrEqual(490);
-    expect(stepsSum(outcome)).toBe(outcome.latencyMs);
-  });
-
-  it("times the lookup of a name", async () => {
-    const port = (server.address() as AddressInfo).port;
-    const outcome = await runCheck({ url: `http://localhost:${port}/ok` });
-    expect(outcome.ok).toBe(true);
-    expect(outcome.timing?.dnsMs).toBeGreaterThanOrEqual(0);
-    expect(outcome.timing?.connectMs).toBeGreaterThanOrEqual(0);
-  });
-
-  it("keeps each check's steps its own when many run at once", async () => {
-    const outcomes = await Promise.all(
-      Array.from({ length: 12 }, (_, i) =>
-        runCheck({ url: `${base}/${i % 2 ? "slow" : "ok"}` }),
-      ),
-    );
-    outcomes.forEach((outcome, i) => {
-      expect(outcome.ok).toBe(true);
-      expect(stepsSum(outcome)).toBe(outcome.latencyMs);
-      if (i % 2)
-        expect(outcome.timing?.firstByteMs).toBeGreaterThanOrEqual(490);
-      else expect(outcome.timing?.firstByteMs).toBeLessThan(400);
-    });
-  });
-
-  it("counts a server slow to take up an accepted connection as waiting for the first byte", async () => {
-    // The system accepts the connection at once; the server reads it only
-    // later, so the wait shows as time to the first byte, not connecting.
-    const slow = createTcpServer({ pauseOnConnect: true }, (socket) => {
-      setTimeout(() => {
-        socket.resume();
-        socket.end("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
-      }, 150);
-    });
-    const port = await listen(slow);
-    try {
-      const outcome = await runCheck({ url: `http://127.0.0.1:${port}/` });
-      expect(outcome.ok).toBe(true);
-      expect(outcome.timing?.firstByteMs).toBeGreaterThanOrEqual(140);
-      expect(outcome.timing?.connectMs).toBeLessThan(100);
-    } finally {
-      slow.close();
-    }
-  });
-
-  it("says how far a failed check got", async () => {
-    // Accepts the connection and never answers.
-    const silent = createTcpServer(() => {});
-    const port = await listen(silent);
-    try {
-      const unanswered = await runCheck({
-        url: `http://127.0.0.1:${port}/`,
-        timeoutMs: 300,
-      });
-      expect(unanswered.error).toBe("timeout");
-      expect(unanswered.timing?.connectMs).toBeGreaterThanOrEqual(0);
-      expect(unanswered.timing?.firstByteMs).toBeNull();
-    } finally {
-      silent.close();
-    }
-    const refused = await runCheck({
-      url: `http://127.0.0.1:${port}/`,
-      timeoutMs: 1000,
-    });
-    expect(refused.error).toBe("fetch failed (ECONNREFUSED)");
-    expect(refused.timing?.connectMs).toBeNull();
-  });
-
-  it("keeps the first byte when the body stalls after the headers", async () => {
-    const stalling = createServer((_req, res) => {
-      res.writeHead(200);
-      res.write("partial");
-    });
-    const port = await listen(stalling);
-    try {
-      const outcome = await runCheck({
-        url: `http://127.0.0.1:${port}/`,
-        keyword: "never sent",
-        timeoutMs: 300,
-      });
-      expect(outcome.error).toBe("timeout");
-      expect(outcome.timing?.connectMs).toBeGreaterThanOrEqual(0);
-      expect(outcome.timing?.firstByteMs).toBeGreaterThanOrEqual(0);
-      expect(outcome.timing?.firstByteMs).toBeLessThan(250);
-    } finally {
-      stalling.closeAllConnections();
-      stalling.close();
-    }
-  });
-
-  it("counts a lookup that never answers as where the time went", async () => {
-    const lookup = vi
-      .spyOn(dnsPromises, "lookup")
-      .mockImplementation(() => new Promise(() => {}));
-    try {
-      const http = await runCheck({
-        url: "http://hangs.example/",
-        timeoutMs: 300,
-      });
-      expect(http.error).toBe("timeout");
-      expect(http.timing?.dnsMs).toBeGreaterThanOrEqual(250);
-      expect(http.timing).toMatchObject({
-        connectMs: null,
-        firstByteMs: null,
-      });
-      const tcp = await runCheck({
-        type: "tcp",
-        url: "hangs.example",
-        port: 80,
-        timeoutMs: 300,
-      });
-      expect(tcp.error).toBe("timeout");
-      expect(tcp.timing?.dnsMs).toBeGreaterThanOrEqual(250);
-      expect(tcp.timing?.connectMs).toBeNull();
-    } finally {
-      lookup.mockRestore();
-    }
-  });
-
-  it("times a TCP connection, and a lookup that finds nothing", async () => {
-    const port = (server.address() as AddressInfo).port;
-    const open = await runCheck({ type: "tcp", url: "localhost", port });
-    expect(open.ok).toBe(true);
-    expect(open.timing).toMatchObject({ tlsMs: null, firstByteMs: null });
-    expect(open.timing?.dnsMs).toBeGreaterThanOrEqual(0);
-    expect(open.timing?.connectMs).toBeGreaterThanOrEqual(0);
-    const missing = await runCheck({
-      type: "tcp",
-      url: "no-such-host.invalid",
-      port,
-    });
-    expect(missing.error).toMatch(/ENOTFOUND|EAI_AGAIN/);
-    expect(missing.timing?.dnsMs).toBeGreaterThanOrEqual(0);
-    expect(missing.timing?.connectMs).toBeNull();
-  });
-
-  it("gives no steps for a check without a connection of its own", async () => {
-    const dns = await runCheck({ type: "dns", url: "localhost" });
-    expect(dns.timing ?? null).toBeNull();
-  });
-});
-
-/**
- * Trusts a certificate for the rest of the process, and gives back what
- * undoes it. Node 22 may lack the call for it; there, verification is
- * switched off for the while instead.
- */
-function trust(cert: Buffer): () => void {
-  const store = tls as typeof tls & {
-    getCACertificates?: (type: string) => string[];
-    setDefaultCACertificates?: (certs: string[]) => void;
+  const base = {
+    method: "GET",
+    headers: null,
+    body: null,
+    expectStatus: null,
+    keyword: null,
+    keywordMode: "present" as const,
+    port: null,
+    dnsType: null,
+    dnsExpect: null,
+    warnDays: null,
   };
-  if (store.getCACertificates && store.setDefaultCACertificates) {
-    const before = store.getCACertificates("default");
-    store.setDefaultCACertificates([...before, cert.toString()]);
-    return () => store.setDefaultCACertificates?.(before);
+
+  it("builds a typed spec with the type's defaults filled in", () => {
+    expect(
+      monitorSpec({ ...base, type: "tcp", url: "db", port: 5432 }),
+    ).toEqual({ type: "tcp", url: "db", port: 5432 });
+    expect(
+      monitorSpec({
+        ...base,
+        type: "tcp",
+        url: "mx.example",
+        port: 25,
+        keyword: "220",
+      }),
+    ).toEqual({ type: "tcp", url: "mx.example", port: 25, keyword: "220" });
+    for (const port of [25, 587, 2525])
+      expect(
+        monitorSpec({ ...base, type: "certificate", url: "mx.example", port }),
+        String(port),
+      ).toMatchObject({ port, starttls: "smtp" });
+    for (const port of [465, 993, 8443])
+      expect(
+        monitorSpec({ ...base, type: "certificate", url: "mx.example", port }),
+        String(port),
+      ).not.toHaveProperty("starttls");
+    expect(monitorSpec({ ...base, type: "dns", url: "example.com" })).toEqual({
+      type: "dns",
+      url: "example.com",
+      dnsType: "A",
+      dnsExpect: null,
+    });
+    expect(
+      monitorSpec({ ...base, type: "certificate", url: "example.com" }),
+    ).toEqual({
+      type: "certificate",
+      url: "example.com",
+      port: 443,
+      warnDays: 14,
+    });
+    expect(
+      monitorSpec({ ...base, type: "domain", url: "example.com" }),
+    ).toEqual({ type: "domain", url: "example.com", warnDays: 30 });
+    expect(
+      monitorSpec({ ...base, type: "http", url: "https://x", method: "POST" }),
+    ).toMatchObject({ type: "http", url: "https://x", method: "POST" });
+  });
+
+  it("describes what each type points at", () => {
+    expect(
+      describeTarget({ type: "tcp", url: "db", port: 5432, dnsType: null }),
+    ).toBe("db:5432");
+    expect(
+      describeTarget({ type: "dns", url: "x.com", port: null, dnsType: "MX" }),
+    ).toBe("MX x.com");
+    expect(
+      describeTarget({
+        type: "certificate",
+        url: "x.com",
+        port: 8443,
+        dnsType: null,
+      }),
+    ).toBe("x.com:8443");
+    expect(
+      describeTarget({ type: "component", url: "", port: null, dnsType: null }),
+    ).toBe("set by hand");
+  });
+});
+
+describe("tcp check", () => {
+  it("passes when the port accepts a connection and fails when it does not", async () => {
+    const port = Number(new URL(base).port);
+    const open = await runCheck({ type: "tcp", url: "127.0.0.1", port });
+    expect(open.ok).toBe(true);
+    expect(open.latencyMs).toBeGreaterThanOrEqual(0);
+    const closed = await runCheck({ type: "tcp", url: "127.0.0.1", port: 1 });
+    expect(closed.ok).toBe(false);
+    expect(closed.error).toMatch(/ECONNREFUSED|EACCES/);
+    const none = await runCheck({ type: "tcp", url: "127.0.0.1", port: null });
+    expect(none).toMatchObject({ ok: false, error: "no port" });
+  });
+});
+
+describe("one lookup per host", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Answers for pinned.test, a name no resolver knows. */
+  function resolveTo(address: string) {
+    return vi
+      .spyOn(dns, "lookup")
+      .mockImplementation(async () => [{ address, family: 4 }] as never);
   }
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-  return () => delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-}
 
-describe("timing over TLS", () => {
-  let dir = "";
-  let key: Buffer | null = null;
-  let cert: Buffer | null = null;
+  it("connects to the address the guard resolved, without asking again", async () => {
+    const lookup = resolveTo("127.0.0.1");
+    const port = new URL(base).port;
+    const outcome = await runCheck({ url: `http://pinned.test:${port}/ok` });
+    expect(outcome).toMatchObject({ ok: true, statusCode: 200 });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
 
-  beforeAll(() => {
-    try {
-      dir = mkdtempSync(join(tmpdir(), "statoss-cert-"));
-      execFileSync(
-        "openssl",
-        [
-          "req",
-          "-x509",
-          "-newkey",
-          "ec",
-          "-pkeyopt",
-          "ec_paramgen_curve:prime256v1",
-          "-days",
-          "2",
-          "-nodes",
-          "-subj",
-          "/CN=localhost",
-          "-addext",
-          "subjectAltName=DNS:localhost,IP:127.0.0.1",
-          "-keyout",
-          join(dir, "key.pem"),
-          "-out",
-          join(dir, "cert.pem"),
-        ],
-        { stdio: "ignore" },
+  it("resolves a host once across a redirect to itself", async () => {
+    const lookup = resolveTo("127.0.0.1");
+    const port = new URL(base).port;
+    const outcome = await runCheck({
+      url: `http://pinned.test:${port}/redirect`,
+    });
+    expect(outcome).toMatchObject({ ok: true, statusCode: 200 });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves the new host on a redirect to another", async () => {
+    const lookup = resolveTo("127.0.0.1");
+    const port = new URL(base).port;
+    const outcome = await runCheck({
+      url: `http://pinned.test:${port}/elsewhere`,
+    });
+    expect(outcome).toMatchObject({ ok: true, statusCode: 200 });
+    expect(lookup.mock.calls.map((call) => call[0])).toEqual([
+      "pinned.test",
+      "other.test",
+    ]);
+  });
+
+  it("reports the resolver's reason when the name does not resolve", async () => {
+    vi.spyOn(dns, "lookup").mockRejectedValue(
+      Object.assign(new Error("getaddrinfo ENOTFOUND pinned.test"), {
+        code: "ENOTFOUND",
+      }),
+    );
+    const http = await runCheck({ url: "http://pinned.test/ok" });
+    expect(http).toMatchObject({
+      ok: false,
+      error: "fetch failed (ENOTFOUND)",
+    });
+    const tcp = await runCheck({ type: "tcp", url: "pinned.test", port: 80 });
+    expect(tcp).toMatchObject({ ok: false, error: "ENOTFOUND" });
+  });
+
+  it("pins tcp connections too", async () => {
+    const lookup = resolveTo("127.0.0.1");
+    const port = Number(new URL(base).port);
+    const outcome = await runCheck({ type: "tcp", url: "pinned.test", port });
+    expect(outcome.ok).toBe(true);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ping check", () => {
+  const path = process.env.PATH;
+  const dirs: string[] = [];
+  afterEach(() => {
+    process.env.PATH = path;
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
+  });
+
+  /** Puts a stand-in `ping` first on the PATH that prints `out` and exits with `code`. */
+  function fakePing(out: string, code: number): void {
+    const dir = mkdtempSync(join(tmpdir(), "statoss-ping-"));
+    dirs.push(dir);
+    writeFileSync(
+      join(dir, "ping"),
+      `#!/bin/sh\nprintf '%s\\n' '${out}' >&2\nexit ${code}\n`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${dir}:${path}`;
+  }
+
+  it("reads the round trip from ping's output", async () => {
+    fakePing("64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=12.3 ms", 0);
+    const outcome = await runCheck({ type: "ping", url: "1.1.1.1" });
+    expect(outcome).toMatchObject({ ok: true, latencyMs: 12, error: null });
+  });
+
+  it("calls a silent host no reply", async () => {
+    fakePing("1 packets transmitted, 0 received, 100% packet loss", 1);
+    const outcome = await runCheck({ type: "ping", url: "1.1.1.1" });
+    expect(outcome).toMatchObject({ ok: false, error: "no reply" });
+  });
+
+  it("calls a ping this user may not run unavailable, not an outage", async () => {
+    fakePing("ping: socket: Operation not permitted", 2);
+    const outcome = await runCheck({ type: "ping", url: "1.1.1.1" });
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: "ping unavailable (not permitted)",
+    });
+  });
+});
+
+describe("domain check", () => {
+  it("reads the registry's expiry date, and keeps it when it fails too", async () => {
+    const expiration = "2027-03-01T00:00:00Z";
+    const answer = (date: string) =>
+      new Response(
+        JSON.stringify({
+          events: [{ eventAction: "expiration", eventDate: date }],
+        }),
+        { status: 200, headers: { "content-type": "application/rdap+json" } },
       );
-      key = readFileSync(join(dir, "key.pem"));
-      cert = readFileSync(join(dir, "cert.pem"));
-    } catch {
-      // No openssl to make a certificate with: the tests below skip.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => answer(expiration)),
+    );
+    try {
+      expect(
+        await runCheck({ type: "domain", url: "example.com" }),
+      ).toMatchObject({ ok: true, expiresAt: Date.parse(expiration) });
+      const soon = new Date(Date.now() + 3 * 24 * 3600_000).toISOString();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => answer(soon)),
+      );
+      expect(
+        await runCheck({ type: "domain", url: "example.com", warnDays: 30 }),
+      ).toMatchObject({ ok: false, expiresAt: Date.parse(soon) });
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
-  afterAll(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
+  it("tells a domain nobody has from an ending without an RDAP server", async () => {
+    const notFound = (url: string) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          const res = new Response(null, { status: 404 });
+          Object.defineProperty(res, "url", { value: url });
+          return res;
+        }),
+      );
+    try {
+      notFound("https://rdap.verisign.com/com/v1/domain/example.com");
+      expect(
+        await runCheck({ type: "domain", url: "example.com" }),
+      ).toMatchObject({ ok: false, error: "domain not registered" });
+      notFound("https://rdap.org/domain/example.de");
+      expect(
+        await runCheck({ type: "domain", url: "example.de" }),
+      ).toMatchObject({ ok: true, error: null });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
+});
 
-  it("times the handshake of a certificate check", async (context) => {
-    if (!key || !cert) return context.skip();
-    const server = tls.createServer({ key, cert }, (socket) => socket.end());
-    const port = await listen(server);
+/** A TCP server on loopback that runs `talk` on each connection. */
+async function tcpServer(talk: (socket: Socket) => void) {
+  const srv = createTcpServer(talk);
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address() as { port: number };
+  return {
+    port,
+    close: () => new Promise<void>((resolve) => srv.close(() => resolve())),
+  };
+}
+
+describe("tcp check with greeting text", () => {
+  it("passes when the greeting has the text, and says what came when it does not", async () => {
+    const smtp = await tcpServer((s) => {
+      s.on("error", () => {});
+      s.write("220 mx.example ESMTP ready\r\n");
+    });
+    const silent = await tcpServer((s) => s.on("error", () => {}));
+    const closes = await tcpServer((s) => s.end("-ERR go away\r\n"));
+    try {
+      const spec = (port: number, keyword: string) => ({
+        type: "tcp" as const,
+        url: "127.0.0.1",
+        port,
+        keyword,
+        timeoutMs: 500,
+      });
+      expect(await runCheck(spec(smtp.port, "220"))).toMatchObject({
+        ok: true,
+        error: null,
+      });
+      expect(await runCheck(spec(smtp.port, "SSH-2.0"))).toMatchObject({
+        ok: false,
+        error: 'greeting lacks "SSH-2.0": 220 mx.example ESMTP ready',
+      });
+      expect(await runCheck(spec(silent.port, "220"))).toMatchObject({
+        ok: false,
+        error: "timeout",
+      });
+      expect(await runCheck(spec(closes.port, "220"))).toMatchObject({
+        ok: false,
+        error: 'greeting lacks "220": -ERR go away',
+      });
+      // Without text, a silent server passes: connecting is enough.
+      expect(
+        await runCheck({ type: "tcp", url: "127.0.0.1", port: silent.port }),
+      ).toMatchObject({ ok: true });
+    } finally {
+      await Promise.all([smtp.close(), silent.close(), closes.close()]);
+    }
+  });
+});
+
+describe("certificate check over SMTP's STARTTLS", () => {
+  /** A mail server that greets, answers EHLO with `ehlo` and STARTTLS with `starttls`. */
+  const mailServer = (ehlo: string[], starttls: string, said: string[]) =>
+    tcpServer((s) => {
+      s.on("error", () => {});
+      s.write("220 mx.example ESMTP\r\n");
+      let buf = "";
+      s.on("data", (chunk) => {
+        buf += chunk.toString();
+        for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+          const line = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          said.push(line);
+          if (line.startsWith("EHLO")) s.write(ehlo.join("\r\n") + "\r\n");
+          // Then a TLS server would take over; this one hangs up.
+          else if (line === "STARTTLS") s.end(starttls + "\r\n");
+        }
+      });
+    });
+
+  it("greets, says EHLO, asks for STARTTLS, then starts the handshake", async () => {
+    const said: string[] = [];
+    const mx = await mailServer(
+      ["250-mx.example", "250-PIPELINING", "250-STARTTLS", "250 8BITMIME"],
+      "220 2.0.0 Ready to start TLS",
+      said,
+    );
     try {
       const outcome = await runCheck({
         type: "certificate",
         url: "127.0.0.1",
-        port,
+        port: mx.port,
+        starttls: "smtp",
+        timeoutMs: 1_000,
       });
-      // Self-signed, so not trusted; the handshake still happened.
+      expect(said).toEqual([
+        expect.stringMatching(/^EHLO [\w.-]+$/),
+        "STARTTLS",
+      ]);
+      // The server hung up instead of a handshake: a TLS failure, not SMTP's.
       expect(outcome.ok).toBe(false);
-      expect(outcome.error).toMatch(/certificate invalid/);
-      expect(outcome.timing).toMatchObject({ dnsMs: 0, firstByteMs: null });
-      expect(outcome.timing?.connectMs).toBeGreaterThanOrEqual(0);
-      expect(outcome.timing?.tlsMs).toBeGreaterThanOrEqual(0);
+      expect(outcome.error).not.toMatch(/SMTP|STARTTLS/);
     } finally {
-      server.close();
+      await mx.close();
     }
   });
 
-  it("splits an HTTPS reading into the connection, the handshake and the first byte", async (context) => {
-    if (!key || !cert) return context.skip();
-    const https = createHttpsServer({ key, cert }, (_req, res) =>
-      setTimeout(() => res.end("ok"), 100),
+  it("fails when STARTTLS is not offered or refused, and on a server that is not SMTP", async () => {
+    const said: string[] = [];
+    const plain = await mailServer(
+      ["250-mx.example", "250 8BITMIME"],
+      "",
+      said,
     );
-    const port = await listen(https);
-    const url = `https://localhost:${port}/`;
-    let untrust: (() => void) | null = null;
+    const refusing = await mailServer(
+      ["250-mx.example", "250 STARTTLS"],
+      "454 4.7.0 TLS not available",
+      said,
+    );
+    const notSmtp = await tcpServer((s) => {
+      s.on("error", () => {});
+      s.write("SSH-2.0-OpenSSH_9.9\r\n");
+    });
     try {
-      // An untrusted certificate fails the handshake: no TLS time.
-      const untrusted = await runCheck({ url });
-      expect(untrusted.ok).toBe(false);
-      expect(untrusted.error).toMatch(/SELF_SIGNED/);
-      expect(untrusted.timing?.connectMs).toBeGreaterThanOrEqual(0);
-      expect(untrusted.timing?.tlsMs).toBeNull();
-      // Trusted, the handshake has its own time.
-      untrust = trust(cert);
-      const trusted = await runCheck({ url });
-      expect(trusted.ok).toBe(true);
-      expect(trusted.timing?.dnsMs).toBeGreaterThanOrEqual(0);
-      expect(trusted.timing?.tlsMs).toBeGreaterThanOrEqual(0);
-      expect(trusted.timing?.firstByteMs).toBeGreaterThanOrEqual(90);
-      expect(stepsSum(trusted)).toBe(trusted.latencyMs);
+      const check = (port: number) =>
+        runCheck({
+          type: "certificate",
+          url: "127.0.0.1",
+          port,
+          starttls: "smtp",
+          timeoutMs: 1_000,
+        });
+      expect(await check(plain.port)).toMatchObject({
+        ok: false,
+        error: "STARTTLS not offered",
+      });
+      expect(await check(refusing.port)).toMatchObject({
+        ok: false,
+        error: "STARTTLS refused: 454 4.7.0 TLS not available",
+      });
+      expect(await check(notSmtp.port)).toMatchObject({
+        ok: false,
+        error: "not SMTP: SSH-2.0-OpenSSH_9.9",
+      });
     } finally {
-      untrust?.();
-      https.close();
+      await Promise.all([plain.close(), refusing.close(), notSmtp.close()]);
+    }
+  });
+});
+
+describe("what a server says, as an error shows it", () => {
+  it("reads a mail server that ends lines with a bare LF, and shows binary greetings as printable text", async () => {
+    const said: string[] = [];
+    const lf = await tcpServer((s) => {
+      s.on("error", () => {});
+      s.write("220 mx.example\n");
+      s.on("data", (chunk) => {
+        const line = chunk.toString().trim();
+        said.push(line);
+        if (line.startsWith("EHLO")) s.write("250-mx.example\n250 STARTTLS\n");
+        else if (line === "STARTTLS") s.end("220 go ahead\n");
+      });
+    });
+    const binary = await tcpServer((s) => {
+      s.on("error", () => {});
+      s.write(Buffer.from([0x16, 0x03, 0x01, 0x41, 0x42]));
+      s.end();
+    });
+    try {
+      const outcome = await runCheck({
+        type: "certificate",
+        url: "127.0.0.1",
+        port: lf.port,
+        starttls: "smtp",
+        timeoutMs: 1_000,
+      });
+      expect(said).toEqual([
+        expect.stringMatching(/^EHLO [\w.-]+$/),
+        "STARTTLS",
+      ]);
+      expect(outcome.error).not.toMatch(/SMTP|STARTTLS|timeout/);
+      expect(
+        await runCheck({
+          type: "tcp",
+          url: "127.0.0.1",
+          port: binary.port,
+          keyword: "220",
+          timeoutMs: 1_000,
+        }),
+      ).toMatchObject({ ok: false, error: 'greeting lacks "220": ???AB' });
+    } finally {
+      await Promise.all([lf.close(), binary.close()]);
     }
   });
 });

@@ -1,7 +1,7 @@
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-export type RangeKey = "24h" | "7d" | "90d" | "1y";
+export type RangeKey = "24h" | "7d" | "30d" | "90d" | "1y";
 
 export interface RangeSpec {
   key: RangeKey;
@@ -11,6 +11,8 @@ export interface RangeSpec {
   phrase: string;
   bucketMs: number;
   buckets: number;
+  /** How far back the range looks, for matching against the server's retention. */
+  days: number;
 }
 
 export const RANGES: Record<RangeKey, RangeSpec> = {
@@ -20,6 +22,7 @@ export const RANGES: Record<RangeKey, RangeSpec> = {
     phrase: "the last 24 hours",
     bucketMs: 5 * 60 * 1000,
     buckets: 288,
+    days: 1,
   },
   "7d": {
     key: "7d",
@@ -27,6 +30,16 @@ export const RANGES: Record<RangeKey, RangeSpec> = {
     phrase: "the last 7 days",
     bucketMs: HOUR_MS,
     buckets: 168,
+    days: 7,
+  },
+  "30d": {
+    key: "30d",
+    label: "30 days",
+    phrase: "the last 30 days",
+    // Days, not hours: the hourly rollups go after 14 days.
+    bucketMs: DAY_MS,
+    buckets: 30,
+    days: 30,
   },
   "90d": {
     key: "90d",
@@ -34,6 +47,7 @@ export const RANGES: Record<RangeKey, RangeSpec> = {
     phrase: "the last 90 days",
     bucketMs: DAY_MS,
     buckets: 90,
+    days: 90,
   },
   "1y": {
     key: "1y",
@@ -41,27 +55,37 @@ export const RANGES: Record<RangeKey, RangeSpec> = {
     phrase: "the last year",
     bucketMs: DAY_MS,
     buckets: 365,
+    days: 365,
   },
 };
 
-/**
- * How long a range's figures may be served from memory. The last 24 hours
- * follow every check; the longer views move slowly and cost more to add up.
- */
-export const RANGE_TTL_MS: Record<RangeKey, number> = {
-  "24h": 0,
-  "7d": 5 * 60 * 1000,
-  "90d": 15 * 60 * 1000,
-  "1y": 15 * 60 * 1000,
-};
+/** Ranges with buckets of an hour or more are read from the rollups. */
+export function readsFromRollups(spec: RangeSpec): boolean {
+  return spec.bucketMs >= HOUR_MS;
+}
 
 export const DEFAULT_RANGE: RangeKey = "24h";
 
-export function parseRange(
-  value: unknown,
-  fallback: RangeKey = DEFAULT_RANGE,
-): RangeKey {
-  return typeof value === "string" && Object.hasOwn(RANGES, value)
-    ? (value as RangeKey)
-    : fallback;
+/** Whether a value names a range: "24h", not "toString". */
+export function isRange(value: unknown): value is RangeKey {
+  return typeof value === "string" && Object.hasOwn(RANGES, value);
+}
+
+export function parseRange(value: unknown): RangeKey {
+  return isRange(value) ? value : DEFAULT_RANGE;
+}
+
+/** The ranges the server's retention can fill, longest last. */
+export function rangesWithin(retentionDays: number): RangeSpec[] {
+  return Object.values(RANGES).filter((spec) => spec.days <= retentionDays);
+}
+
+/**
+ * A range the server keeps enough history for. Asking a page on 7 days of
+ * history for 90 days gets the 7-day view instead of 83 empty days.
+ */
+export function clampRange(range: RangeKey, retentionDays: number): RangeKey {
+  if (RANGES[range].days <= retentionDays) return range;
+  const allowed = rangesWithin(retentionDays);
+  return allowed.length > 0 ? allowed[allowed.length - 1].key : DEFAULT_RANGE;
 }

@@ -1,0 +1,550 @@
+[
+  {
+    "q": "",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": null
+  },
+  {
+    "q": "level:error priority:high assigned:me is:unread \"slow query\" boom priority:urgent",
+    "parsed": {
+      "text": ["slow query", "boom"],
+      "level": ["error"],
+      "category": [],
+      "priority": ["high"],
+      "assigned": "me",
+      "is": ["unread"],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\') and (\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\') and ((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?))) and \"issue\".\"priority\" in (?) and \"issue\".\"assignee_id\" = ? and NOT EXISTS (SELECT 1 FROM \"issue_seen\" WHERE \"issue_seen\".\"issue_id\" = \"issue\".\"id\" AND \"issue_seen\".\"user_id\" = ? AND \"issue_seen\".\"seen_at\" >= \"issue\".\"last_seen\"))",
+      "params": [
+        "%slow query%",
+        "%slow query%",
+        "%boom%",
+        "%boom%",
+        "a1",
+        "error",
+        "a2",
+        "error",
+        "high",
+        "u1",
+        "u1"
+      ]
+    }
+  },
+  {
+    "q": "category:Billing browser:\"Chrome 141\" user.id:42 http://x",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": ["Billing"],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "browser",
+          "value": "Chrome 141",
+          "token": "browser:Chrome 141"
+        },
+        {
+          "key": "user.id",
+          "value": "42",
+          "token": "user.id:42"
+        },
+        {
+          "key": "http",
+          "value": "//x",
+          "token": "http://x"
+        }
+      ]
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?, ?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?)))",
+      "params": ["a1", "billing", "bill", "a2", "Billing"]
+    }
+  },
+  {
+    "q": "level:warning",
+    "parsed": {
+      "text": [],
+      "level": ["warning"],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?, ?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)))",
+      "params": ["a1", "warning", "warn", "a2", "warning"]
+    }
+  },
+  {
+    "q": "category:billing",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": ["billing"],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?, ?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?)))",
+      "params": ["a1", "billing", "bill", "a2", "billing"]
+    }
+  },
+  {
+    "q": "level:\"heads-up\"",
+    "parsed": {
+      "text": [],
+      "level": ["heads-up"],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)))",
+      "params": ["a1", "heads-up", "a2", "heads-up"]
+    }
+  },
+  {
+    "q": "route:/cart",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "route",
+          "value": "/cart",
+          "token": "route:/cart"
+        }
+      ]
+    },
+    "where": null
+  },
+  {
+    "q": "nothing:here",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "nothing",
+          "value": "here",
+          "token": "nothing:here"
+        }
+      ]
+    },
+    "where": null
+  },
+  {
+    "q": "level:error is:unread",
+    "parsed": {
+      "text": [],
+      "level": ["error"],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["unread"],
+      "tags": []
+    },
+    "where": {
+      "sql": "(((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?))) and NOT EXISTS (SELECT 1 FROM \"issue_seen\" WHERE \"issue_seen\".\"issue_id\" = \"issue\".\"id\" AND \"issue_seen\".\"user_id\" = ? AND \"issue_seen\".\"seen_at\" >= \"issue\".\"last_seen\"))",
+      "params": ["a1", "error", "a2", "error", "u1"]
+    }
+  },
+  {
+    "q": "level:error",
+    "parsed": {
+      "text": [],
+      "level": ["error"],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)))",
+      "params": ["a1", "error", "a2", "error"]
+    }
+  },
+  {
+    "q": "category:billing",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": ["billing"],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?, ?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?)))",
+      "params": ["a1", "billing", "bill", "a2", "billing"]
+    }
+  },
+  {
+    "q": "priority:high",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": ["high"],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"priority\" in (?)",
+      "params": ["high"]
+    }
+  },
+  {
+    "q": "assigned:me",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": "me",
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" = ?",
+      "params": ["u1"]
+    }
+  },
+  {
+    "q": "assigned:none",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": "none",
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" is null",
+      "params": []
+    }
+  },
+  {
+    "q": "assigned:None",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": "none",
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" is null",
+      "params": []
+    }
+  },
+  {
+    "q": "assigned:u2",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": "u2",
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" = ?",
+      "params": ["u2"]
+    }
+  },
+  {
+    "q": "is:unassigned",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["unassigned"],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" is null",
+      "params": []
+    }
+  },
+  {
+    "q": "is:new",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["new"],
+      "tags": []
+    },
+    "where": {
+      "sql": "(\"issue\".\"substatus\" = ? and \"issue\".\"substatus_at\" >= ?)",
+      "params": ["new", 1791028800000]
+    }
+  },
+  {
+    "q": "is:regressed",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["regressed"],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"substatus\" = ?",
+      "params": ["regressed"]
+    }
+  },
+  {
+    "q": "is:unread",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["unread"],
+      "tags": []
+    },
+    "where": {
+      "sql": "NOT EXISTS (SELECT 1 FROM \"issue_seen\" WHERE \"issue_seen\".\"issue_id\" = \"issue\".\"id\" AND \"issue_seen\".\"user_id\" = ? AND \"issue_seen\".\"seen_at\" >= \"issue\".\"last_seen\")",
+      "params": ["u1"]
+    }
+  },
+  {
+    "q": "is:assigned",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["assigned"],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" IS NOT NULL",
+      "params": []
+    }
+  },
+  {
+    "q": "is:unassigned is:new is:regressed is:unread is:assigned",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": ["unassigned", "new", "regressed", "unread", "assigned"],
+      "tags": []
+    },
+    "where": {
+      "sql": "(\"issue\".\"assignee_id\" is null and (\"issue\".\"substatus\" = ? and \"issue\".\"substatus_at\" >= ?) and \"issue\".\"substatus\" = ? and NOT EXISTS (SELECT 1 FROM \"issue_seen\" WHERE \"issue_seen\".\"issue_id\" = \"issue\".\"id\" AND \"issue_seen\".\"user_id\" = ? AND \"issue_seen\".\"seen_at\" >= \"issue\".\"last_seen\") and \"issue\".\"assignee_id\" IS NOT NULL)",
+      "params": ["new", 1791028800000, "regressed", "u1"]
+    }
+  },
+  {
+    "q": "browser:Firefox",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "browser",
+          "value": "Firefox",
+          "token": "browser:Firefox"
+        }
+      ]
+    },
+    "where": null
+  },
+  {
+    "q": "browser:\"Chrome 141\"",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "browser",
+          "value": "Chrome 141",
+          "token": "browser:Chrome 141"
+        }
+      ]
+    },
+    "where": null
+  },
+  {
+    "q": "Level:Error Priority:HIGH",
+    "parsed": {
+      "text": [],
+      "level": ["error"],
+      "category": [],
+      "priority": ["high"],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "(((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?))) and \"issue\".\"priority\" in (?))",
+      "params": ["a1", "error", "a2", "error", "high"]
+    }
+  },
+  {
+    "q": "slow query",
+    "parsed": {
+      "text": ["slow", "query"],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "((\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\') and (\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\'))",
+      "params": ["%slow%", "%slow%", "%query%", "%query%"]
+    }
+  },
+  {
+    "q": "timeout 12:30 error: C3:x",
+    "parsed": {
+      "text": ["timeout", "12:30", "error:"],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "C3",
+          "value": "x",
+          "token": "C3:x"
+        }
+      ]
+    },
+    "where": {
+      "sql": "((\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\') and (\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\') and (\"issue\".\"title\" LIKE ? ESCAPE '\\' or \"issue\".\"culprit\" LIKE ? ESCAPE '\\'))",
+      "params": [
+        "%timeout%",
+        "%timeout%",
+        "%12:30%",
+        "%12:30%",
+        "%error:%",
+        "%error:%"
+      ]
+    }
+  },
+  {
+    "q": "level:Heads-Up category:Bill",
+    "parsed": {
+      "text": [],
+      "level": ["heads-up"],
+      "category": ["Bill"],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "(((\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"level\" in (?))) and ((\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?, ?)) or (\"issue\".\"app_id\" = ? and \"issue\".\"category\" in (?))))",
+      "params": [
+        "a1",
+        "heads-up",
+        "a2",
+        "heads-up",
+        "a1",
+        "billing",
+        "bill",
+        "a2",
+        "Bill"
+      ]
+    }
+  },
+  {
+    "q": "route:/api/users/ user.id:42",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": null,
+      "is": [],
+      "tags": [
+        {
+          "key": "route",
+          "value": "/api/users/",
+          "token": "route:/api/users/"
+        },
+        {
+          "key": "user.id",
+          "value": "42",
+          "token": "user.id:42"
+        }
+      ]
+    },
+    "where": null
+  },
+  {
+    "q": "assigned:me assigned:none",
+    "parsed": {
+      "text": [],
+      "level": [],
+      "category": [],
+      "priority": [],
+      "assigned": "none",
+      "is": [],
+      "tags": []
+    },
+    "where": {
+      "sql": "\"issue\".\"assignee_id\" is null",
+      "params": []
+    }
+  }
+]

@@ -13,4 +13,4 @@ body:
     id: proposal
     attributes:
       label: Your proposal
-      description: How would you like it to work? A sketch of the configuration or the page is helpful.
+      description: How would you like it to work? A sketch of the screen, the page or the setting is helpful.

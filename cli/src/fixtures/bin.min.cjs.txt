@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+"use strict";function r(n){if(n.length>5)throw new Error("too many");return n.length}r(process.argv);
+//# sourceMappingURL=bin.min.cjs.map

@@ -1,0 +1,51 @@
+[project]
+name = "statoss"
+version = "0.3.0"
+description = "Error tracking and logs for StatOSS: sentry-sdk with your app's own levels, categories and fields."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "StatOSS" }]
+requires-python = ">=3.9"
+dependencies = ["sentry-sdk>=2.35.0,<3", "typing-extensions>=4.12"]
+keywords = ["statoss", "errors", "error-tracking", "logs", "sentry", "monitoring"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: System :: Monitoring",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/kroqdotdev/statoss-standalone"
+Source = "https://github.com/kroqdotdev/statoss-standalone/tree/main/sdk-python"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["mypy>=1.19.1", "pytest>=8.4.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+
+[tool.mypy]
+python_version = "3.9"
+strict = true
+files = ["src"]
+
+[tool.pyright]
+pythonVersion = "3.9"
+reportUnnecessaryTypeIgnoreComment = "error"

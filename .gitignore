@@ -1,7 +1,7 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
 # dependencies
-/node_modules
+node_modules/
 /.pnp
 .pnp.*
 .yarn/*
@@ -20,6 +20,11 @@
 # production
 /build
 
+# the SDK's and the CLI's build output, made by pnpm --dir sdk build and
+# pnpm --dir cli build
+/sdk/dist
+/cli/dist
+
 # misc
 .DS_Store
 *.pem
@@ -30,17 +35,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
-.env
-.env.*
+# env files; the example is the template everyone starts from
+.env*
 !.env.example
-
-# database
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-data/
 
 # vercel
 .vercel
@@ -49,14 +46,24 @@ data/
 *.tsbuildinfo
 next-env.d.ts
 
-# worktrees
-.worktrees/
+# database
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/data/
 
-# local config (copy of config.example.yaml) and incidents
-/config.yaml
-/incidents/
+# playwright output
+.playwright-mcp/
 
 # browser journeys
 /.e2e/
-/test-results/
 /playwright-report/
+/test-results/
+
+# local configuration and incidents (config.example.yaml is the template)
+/config.yaml
+/incidents/
+
+# worktrees
+.worktrees/

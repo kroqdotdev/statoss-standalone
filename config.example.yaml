@@ -1,179 +1,268 @@
-# Copy this file to config.yaml and change the values.
-# The application reads the file from CONFIG_PATH (default: ./config.yaml).
+# config.yaml for StatOSS: everything it can say, with example values.
+#
+# The file is optional. Without it, everything is set up in the dashboard;
+# with it, the pages, monitors and settings it names are kept as the file
+# says, beside whatever is made in the dashboard. Copy this file to
+# config.yaml, keep what you need and delete the rest.
+#
+# Where it is read from: CONFIG_PATH, which the image sets to
+# /data/config.yaml. The server applies it at start and again whenever it
+# changes, without a restart. A file with a mistake changes nothing: the
+# log says what is wrong, with its line, and the last good version stays.
+# A key StatOSS does not know is named in the log and passed over.
+#
 # Write ${NAME} anywhere to use the environment variable NAME, so secrets
-# such as webhook URLs can stay out of the file.
+# stay out of the file. A variable that is not set is an error.
+#
+# Incidents can be written as files too, in a folder called incidents next
+# to this file (or INCIDENTS_DIR). incidents.example/ in the repository has
+# examples.
 
-# The number of seconds between checks. Minimum: 10.
-checkIntervalSeconds: 60
+# --------------------------------------------------------------------------
+# Server settings
+# --------------------------------------------------------------------------
 
-# Optional. Days every single check is kept, 2 to 400. Default: 90. The
-# hourly totals behind the longer views are kept for 400 days regardless.
-# retentionDays: 90
+# Any setting of the Server screen, by its name here. The environment
+# variable of the same setting wins over the file, and the file wins over
+# the dashboard. .env.example lists them all, under their variable names.
+settings:
+  appName: Example Status
+  signup: invite # invite or open
+  poweredBy: true
+  homePage: "" # a page's address, empty, or dashboard
+  checkIntervalSeconds: 60
+  checkTimeoutSeconds: 10
+  downAfter: 2
+  slowAfter: 2
+  confirmFailures: true
+  retentionDays: 30
+  historyDays: 400
+  autoIncidents: true
+  emailRepeatMinutes: 30
 
-# Optional. Remove this block to disable alerts.
+# --------------------------------------------------------------------------
+# The admin account
+# --------------------------------------------------------------------------
+
+# The account that owns the pages of this file, made when it is not there.
+# It is an admin of the server. The password is set when it differs from
+# the last one the file gave, so a password changed in the dashboard stays
+# until this one changes. passwordHash, printed by `admin hash-password`,
+# can stand in for password. Without this block, ADMIN_EMAIL and
+# ADMIN_PASSWORD in the environment do the same.
+admin:
+  email: admin@example.com
+  name: Alex Example
+  password: ${ADMIN_PASSWORD} # at least 10 characters
+  # passwordHash: <what admin hash-password printed>
+
+# --------------------------------------------------------------------------
+# Check locations
+# --------------------------------------------------------------------------
+
+# What visitors see each location called, and its region, by the prober's
+# PROBER_NAME. `home` is this server itself. A region is any name.
+probers:
+  home:
+    label: Falkenstein, Germany
+    region: Europe
+  office: Copenhagen office # the label alone
+  iad:
+    region: North America
+
+# --------------------------------------------------------------------------
+# Alerts
+# --------------------------------------------------------------------------
+
 alerts:
-  # Needed for email destinations. The password comes from SMTP_PASS.
+  # The mail server, for email destinations. The password comes from the
+  # environment variable SMTP_PASS. SMTP_HOST in the environment wins over
+  # this block.
   smtp:
     host: smtp.example.com
-    port: 587
+    port: 587 # 465 uses TLS from the start, other ports STARTTLS
     user: smtp-user@example.com
     from: status@example.com
-  # Where alerts go, for every site that has no list of its own.
-  # Each entry is one of email, slack, discord, webhook with a secret,
-  # pagerduty, opsgenie, ntfy, telegram, pushover or teams.
+    # A shorthand for one email destination in `to`.
+    to: ops@example.com
+  # Where alerts go, for every page without a list of its own. Each entry
+  # is one destination.
   to:
     - email: alerts@example.com
-    # - slack: https://hooks.slack.com/services/T000/B000/XXXX
-    # - discord: https://discord.com/api/webhooks/000/XXXX
-    # - webhook: https://example.com/statoss
-    #   secret: ${WEBHOOK_SECRET}
-    # - pagerduty: ${PAGERDUTY_KEY}
-    # - opsgenie: ${OPSGENIE_KEY}
-    #   region: eu
-    # - ntfy: https://ntfy.sh/my-topic
-    #   token: ${NTFY_TOKEN}
-    # Telegram, through your own bot from @BotFather. The chat id, or a
-    # public channel's @name.
-    # - telegram: "-1001234567890"
-    #   token: ${TELEGRAM_BOT_TOKEN}
-    # Pushover: your user key or a group key, and an application's token.
-    # emergency: true sends a monitor going down at emergency priority.
-    # - pushover: ${PUSHOVER_USER_KEY}
-    #   token: ${PUSHOVER_APP_TOKEN}
-    #   emergency: true
-    # Microsoft Teams: the URL of a workflow made with "Post to a channel
-    # when a webhook request is received".
-    # - teams: ${TEAMS_WORKFLOW_URL}
-  # Optional. false keeps incident updates and maintenance notices on the
-  # page and sends them nowhere. Default: true.
-  # updates: true
-  # Optional. false sends nothing when a vendor that a component follows
-  # reports an outage, trouble, or things working again. These go to email,
-  # Slack, Discord, ntfy, Telegram, Pushover and Teams only. Default: true.
-  # vendors: true
-  # Optional. Send "still down" notices this many minutes apart while a
-  # monitor stays down. 0 (the default) sends none.
-  repeatMinutes: 0
+    - slack: ${SLACK_WEBHOOK_URL}
+    - discord: ${DISCORD_WEBHOOK_URL}
+    # Signed with the secret; the receiver checks the signature.
+    - webhook: https://example.com/statoss-alerts
+      secret: ${WEBHOOK_SECRET}
+    - pagerduty: ${PAGERDUTY_KEY} # an Events API v2 integration key
+    - opsgenie: ${OPSGENIE_KEY}
+      region: eu # us (default) or eu
+    - ntfy: https://ntfy.sh/example-alerts
+      token: ${NTFY_TOKEN} # optional
+    # Through your own bot from @BotFather: a chat id, or a public
+    # channel's @name.
+    - telegram: "-1001234567890"
+      token: ${TELEGRAM_BOT_TOKEN}
+    # Your user key or a group key, and an application's token. emergency
+    # sends a monitor going down at emergency priority.
+    - pushover: ${PUSHOVER_USER_KEY}
+      token: ${PUSHOVER_APP_TOKEN}
+      emergency: false
+    # The URL of a Teams workflow made with "Post to a channel when a
+    # webhook request is received".
+    - teams: ${TEAMS_WORKFLOW_URL}
+  # Minutes between "still down" notices while a monitor stays down. 0
+  # sends none.
+  repeatMinutes: 30
 
-# Each site gets its own status page on its own hostname.
-sites:
-  - name: example.com
-    host: status.example.com # the hostname that serves this status page
-    # Optional. Where alerts link to. Default: https://<host>
-    # url: https://status.example.com
-    # Optional. The look of the page.
-    # description: Everything example.com runs for its customers.
-    # logo: logo.svg # a file next to this one, or an https address
-    # favicon: favicon.png
-    # accent: "#6d2a7a" # links, focus rings and buttons
-    # theme: auto # auto follows the visitor's system; light or dark fixes it
-    # supportUrl: mailto:help@example.com
-    # Optional. Times are in the visitor's own zone; this is the zone used
-    # until the browser has said which that is. Default: UTC.
-    # timezone: Europe/Copenhagen
-    # Optional. true asks search engines to leave the page out.
-    # noindex: false
-    # Optional. The view the page opens on: 24h, 7d, 90d or 1y.
-    # defaultRange: 24h
-    # Optional. true folds away the groups in which everything is up.
-    # foldGroups: false
-    # Optional. With a password the page and its endpoints are locked.
-    # embedKey lets a badge or the widget in with ?key=<embedKey>.
-    # password: ${STATUS_PASSWORD}
-    # embedKey: ${STATUS_EMBED_KEY}
-    # Optional. Percent of checks that should pass each month. The page then
-    # says how much of the month's downtime budget is spent.
-    # uptimeTarget: 99.9
-    # Optional. A list of destinations for this site only, or false to
-    # send no alerts for it.
-    # alerts:
-    #   to:
-    #     - email: web-team@example.com
-    #   repeatMinutes: 30
-    monitors:
-      - name: Main site
+# --------------------------------------------------------------------------
+# Pages
+# --------------------------------------------------------------------------
+
+# Each page is a status page. A 0.x file says `sites:` instead, which is
+# read the same way.
+pages:
+  - name: Example
+    # Its address on this server, /s/<slug>, and on <slug>.<ROOT_DOMAIN>.
+    # Unset, it is made from the host or the name.
+    slug: example
+    # A domain of its own, which serves the page once it points at this
+    # server. Optional.
+    host: status.example.com
+    description: Everything Example runs for its customers.
+
+    # The look. logo and favicon are a file next to this one or an https
+    # address.
+    logo: logo.svg
+    favicon: favicon.png
+    accent: "#6d2a7a" # links, focus rings and buttons
+    theme: auto # auto follows the visitor's system; light or dark fixes it
+    supportUrl: mailto:help@example.com # where Contact support goes
+    # The zone times are written in until the visitor's browser says its
+    # own, and the one repeating maintenance keeps its time of day in.
+    timezone: Europe/Copenhagen
+    # CSS added to the page, after its own.
+    customCss: |
+      h1 { letter-spacing: -0.01em; }
+    # Links at the foot of the page, 5 at most.
+    footerLinks:
+      - label: Example.com
         url: https://example.com
-        # Optional. Monitors with the same group are shown together.
-        group: Web
-        # Optional. A successful response slower than this counts as slow.
-        slowThresholdMs: 1500
-        # Optional. Seconds between this monitor's checks, when longer than
-        # checkIntervalSeconds.
-        # intervalSeconds: 300
+      - label: Privacy
+        url: https://example.com/privacy
+
+    # What the page shows.
+    defaultRange: 24h # 24h, 7d, 30d, 90d or 1y
+    foldGroups: false # true folds away the groups in which everything is up
+    overview: true # the monitors by name under the headline, on a long page
+    showDeploys: true # deploy markers on the strips
+    showLocations: true # a response-time line per check location
+    vendorsCount: false # true counts a vendor's trouble in the page's status
+    poweredBy: true # the StatOSS link at the foot; the server can turn it off
+    noindex: false # true asks search engines to leave the page out
+
+    # Percent of checks that should pass each month. The page then says
+    # how much of the month's downtime allowance is spent.
+    uptimeTarget: 99.9
+
+    # How long an automatic incident lasts before the page's subscribers
+    # hear of it, in minutes, or false for never. Incidents and updates you
+    # post reach them either way.
+    subscribers:
+      outageMinutes: 5
+
+    # Destinations for this page only, instead of the ones above. `alerts:
+    # false` sends no alerts for the page.
+    alerts:
+      to:
+        - email: web-team@example.com
+      repeatMinutes: 60
+
+    monitors:
+      # HTTP, the default type. Passes on any 2xx answer unless told
+      # otherwise.
+      - name: Website
+        url: https://example.com
+        group: Web # monitors with one group are shown together
+        slowThresholdMs: 1500 # a slower answer counts as slow
       - name: API health
         url: https://api.example.com/health
         group: API
-        # Optional. GET, HEAD, POST, PUT, PATCH or DELETE. Default: GET.
-        method: GET
-        # Optional. Request headers.
+        method: POST # GET (default), HEAD, POST, PUT, PATCH or DELETE
         headers:
           Accept: application/json
-          # Authorization: Bearer ${API_TOKEN}
-        # Optional. Request body, sent as-is with POST, PUT, PATCH and DELETE.
-        # body: '{"ping": true}'
-        # Optional. The check passes only on this exact HTTP status.
-        # Without this value, the check passes on each 2xx status.
-        # expectStatus: 200
-        # Optional. Text the response body must contain. With
-        # keywordMode: absent, the check fails when the text is found.
-        keyword: '"status":"ok"'
-        # keywordMode: present
-      # Other kinds of monitor. Each takes a host instead of a url.
-      # - name: Database
-      #   type: tcp
-      #   host: db.example.com
-      #   port: 5432
-      # - name: Mail records
-      #   type: dns
-      #   host: example.com
-      #   record: MX # A, AAAA, CNAME, MX, TXT or NS. Default: A.
-      #   expect: mail.example.com # Optional. Text an answer must contain.
-      # - name: Router
-      #   type: ping
-      #   host: 192.0.2.1
-      # - name: Certificate
-      #   type: certificate
-      #   host: example.com
-      #   warnDays: 14 # Fails this many days before expiry. Default: 14.
-      # - name: Domain
-      #   type: domain
-      #   host: example.com
-      #   warnDays: 30 # Default: 30.
-      # A heartbeat is pinged by your own job at /heartbeat/<token> and goes
-      # down after two intervals in a row without a ping.
-      # - name: Nightly backup
-      #   type: heartbeat
-      #   token: ${BACKUP_HEARTBEAT}
-      #   intervalSeconds: 86400
-    # Optional. Parts of the product with no check. Each has a row with a
-    # state and no strip. An open incident that names one sets its state.
-    # components:
-    #   - name: Mobile app
-    #     group: Apps
-    #     description: iOS and Android
-    #   - name: Card payments
-    #     state: operational # operational, degraded, partial or major
-    #   # A component can follow a vendor's status page, or one part of it:
-    #   # Statuspage, incident.io, Instatus, Better Stack, status.io, Sorry,
-    #   # StatOSS, and Heroku's and Slack's own. It is shown under
-    #   # Third-party services and does not move the headline.
-    #   - name: GitHub Actions
-    #     vendor: https://www.githubstatus.com
-    #     part: Actions
-    # Optional. Planned work. Checks during a window are shown but not
-    # counted, and no alert goes out. Times are UTC unless a zone is given.
-    # maintenance:
-    #   - title: Database upgrade
-    #     start: 2026-09-20T01:00:00Z
-    #     end: 2026-09-20T03:00:00Z
-    #     monitors: [API health] # omit for the whole site
-    #     notes: The API answers with 503 for a few minutes.
-    #   # A window can repeat at the same time of day in the site's
-    #   # timezone: weekly, monthly (the same date) or monthly-weekday (the
-    #   # same weekday of the month, like the second Tuesday). Each repeat is
-    #   # planned and announced a week before it starts.
-    #   - title: Backups
-    #     start: 2026-10-04T02:00:00+02:00
-    #     end: 2026-10-04T02:30:00+02:00
-    #     repeat: weekly
-    #     until: 2027-03-31 # Optional. The last day a repeat may start on.
+          Authorization: Bearer ${API_TOKEN}
+        body: '{"ping": true}' # sent with every method but GET and HEAD
+        expectStatus: 200 # only this status passes
+        keyword: '"status":"ok"' # text the answer must contain
+        keywordMode: present # or absent: the check fails when it is found
+        intervalSeconds: 300 # longer than the server's interval
+        region: Europe # checked from this region alone
+      - name: Database
+        type: tcp
+        host: db.example.com
+        port: 5432
+      - name: Mail records
+        type: dns
+        host: example.com
+        record: MX # A (default), AAAA, CNAME, MX, TXT or NS
+        expect: mail.example.com # text an answer must contain
+      - name: Router
+        type: ping
+        host: 192.0.2.1
+      - name: Certificate
+        type: certificate
+        host: example.com
+        port: 443
+        warnDays: 14 # fails this many days before it expires
+      - name: Domain
+        type: domain
+        host: example.com
+        warnDays: 30
+      # Your job calls /api/heartbeat/<token> on any of the server's names.
+      # It goes down when a ping is overdue.
+      - name: Nightly backup
+        type: heartbeat
+        token: ${BACKUP_HEARTBEAT_TOKEN} # 8 or more letters, digits, - or _
+        intervalSeconds: 86400
+
+    # Parts of the product with no check. Their state is set here, in the
+    # dashboard, or by an open incident that names them.
+    components:
+      - name: Mobile app
+        group: Apps
+        state: operational # operational, degraded, partial or major
+      # A component can follow a vendor's status page, or one part of it.
+      # It is shown under Third-party services.
+      - name: GitHub Actions
+        vendor: https://www.githubstatus.com
+        part: Actions
+
+    # Planned work. Checks during a window are shown but not counted, and
+    # no alert goes out. A time without a zone is UTC.
+    maintenance:
+      - title: Database upgrade
+        start: 2027-03-20T01:00:00Z
+        end: 2027-03-20T03:00:00Z
+        monitors: [API health, Database] # leave out for the whole page
+        notes: The API answers with 503 for a few minutes.
+      # A window can repeat at its time of day in the page's timezone:
+      # weekly, monthly (the same date) or monthly-weekday (the same weekday
+      # of the month, such as the second Tuesday).
+      - title: Backups
+        start: 2027-01-03T02:00:00+01:00
+        end: 2027-01-03T02:30:00+01:00
+        repeat: weekly
+        until: 2027-12-31 # the last day a repeat may start on
+
+  # A second page, closed to visitors without the password.
+  - name: Internal
+    slug: example-internal
+    password: ${INTERNAL_PAGE_PASSWORD}
+    # Lets badges, status.json and the widget in with ?key=<embedKey>.
+    embedKey: ${INTERNAL_EMBED_KEY}
+    noindex: true
+    alerts: false
+    monitors:
+      - name: Admin panel
+        url: https://admin.example.com

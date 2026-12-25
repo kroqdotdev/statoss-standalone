@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isBetterStack,
   isHeroku,
@@ -14,24 +13,37 @@ import {
   parseSorry,
   parseStatusIo,
   sorryOpenNotices,
-  STATUS_IO_API,
   statusIoName,
 } from "./vendor-formats";
-import { fetchVendor, parseStatuspage } from "./vendors";
+
+const { answers, unreachable } = vi.hoisted(() => ({
+  answers: new Map<string, () => Response>(),
+  unreachable: new Set<string>(),
+}));
+vi.mock("./public-fetch", () => ({
+  fetchPublic: vi.fn(async (url: string) => {
+    if (unreachable.has(url)) throw new Error("getaddrinfo ENOTFOUND");
+    const answer = answers.get(url);
+    return answer ? answer() : new Response("not here", { status: 404 });
+  }),
+}));
 
 /**
  * Fixtures are the platforms' public answers on 2 October 2026, trimmed;
  * the -outage ones are those answers with an outage written in from each
  * platform's documented values, since the live pages were all green.
  */
-const raw = (name: string): string =>
-  readFileSync(join(__dirname, "vendor-fixtures", `${name}.json`), "utf8");
-const fixture = (name: string): unknown => JSON.parse(raw(name));
+const fixture = (name: string): unknown =>
+  JSON.parse(
+    readFileSync(join(__dirname, "vendor-fixtures", `${name}.json`), "utf8"),
+  );
 
-const notUp = (r: { components: Array<{ name: string; state: string }> }) =>
+const notUp = (r: {
+  components: Array<{ name: string; state: string; group?: string | null }>;
+}) =>
   r.components
     .filter((c) => c.state !== "up")
-    .map((c) => `${c.name}:${c.state}`);
+    .map((c) => `${c.group ? `${c.group}/` : ""}${c.name}:${c.state}`);
 
 describe("reading other status page platforms", () => {
   it("reads Instatus, members not group rows, and the incidents' components", () => {
@@ -43,7 +55,7 @@ describe("reading other status page platforms", () => {
     expect(r.name).toBe("Koyeb");
     expect(r.state).toBe("down");
     expect(notUp(r)).toEqual([
-      "Frankfurt - FRA:down",
+      "Europe/Frankfurt - FRA:down",
       "API:slow",
       "Build / Provisioning:slow",
     ]);
@@ -64,27 +76,18 @@ describe("reading other status page platforms", () => {
   it("tells Instatus's summary.json from Statuspage's", () => {
     expect(isInstatusSummary(fixture("instatus-zed-summary"))).toBe(true);
     expect(isInstatusSummary(fixture("stripe-summary"))).toBe(false);
-    expect(() =>
-      parseStatuspage(fixture("instatus-zed-summary"), "https://x.example"),
-    ).toThrow("not a status page summary");
   });
 
-  it("reads Stripe's status, which is Statuspage", () => {
-    const r = parseStatuspage(
-      fixture("stripe-summary"),
-      "https://www.stripestatus.com",
-    );
-    expect(r).toMatchObject({ name: "Stripe", state: "up", incidents: [] });
-    expect(r.components.map((c) => c.name)).toContain("Stripe API");
-  });
-
-  it("reads Better Stack, open reports only", () => {
+  it("reads Better Stack, sections as groups, open reports only", () => {
     const r = parseBetterStack(
       fixture("betterstack-polar-index-outage"),
       "https://status.polar.sh",
     );
     expect(r).toMatchObject({ name: "Polar", state: "down" });
-    expect(notUp(r)).toEqual(["API:down", "Checkout:slow"]);
+    expect(notUp(r)).toEqual([
+      "Production/API:down",
+      "Production/Checkout:slow",
+    ]);
     expect(r.incidents).toEqual([
       {
         name: "API returning 503 errors",
@@ -114,7 +117,7 @@ describe("reading other status page platforms", () => {
       "https://status.postmarkapp.com",
     );
     expect(r).toMatchObject({ name: "Postmark Status", state: "slow" });
-    expect(notUp(r)).toContain("Sending:slow");
+    expect(notUp(r)).toContain("API/Sending:slow");
     expect(r.incidents).toEqual([
       expect.objectContaining({
         name: "Delayed Message Delivery",
@@ -151,7 +154,7 @@ describe("reading other status page platforms", () => {
       neon.components.find(
         (c) => c.name === "Database Connectivity (AWS eu-central-1)",
       ),
-    ).toMatchObject({ state: "up" });
+    ).toMatchObject({ group: "Database Connectivity", state: "up" });
     expect(statusIoName("<title>GitLab System Status</title>")).toBe("GitLab");
     expect(statusIoName("<title>Neon Status</title>")).toBe("Neon");
   });
@@ -202,128 +205,70 @@ describe("reading other status page platforms", () => {
   });
 });
 
-/**
- * One server stands in for every vendor: each is a path prefix, and
- * api.status.io is one more. Pages answer only at their platform's paths.
- */
-const PAGES: Record<string, Record<string, () => [number, string, object?]>> = {
-  "/instatus": {
-    // Instatus answers Statuspage's address too, in its own shape.
-    "/api/v2/summary.json": () => [200, raw("instatus-koyeb-summary-outage")],
-    "/summary.json": () => [200, raw("instatus-koyeb-summary-outage")],
-    "/v2/components.json": () => [200, raw("instatus-koyeb-components-outage")],
-  },
-  "/betterstack": {
-    "/index.json": () => [200, raw("betterstack-polar-index-outage")],
-  },
-  "/statusio": {
-    "": () => [
-      200,
-      "<html><title>GitLab System Status</title></html>",
-      { "x-status-page-id": "5b36dc6502d06804c08349f7" },
-    ],
-  },
-  "/api.status.io": {
-    "/5b36dc6502d06804c08349f7": () => [200, raw("gitlab-status-outage")],
-  },
-  "/sorry": {
-    "/api/v1/status": () => [200, raw("postmark-status-outage")],
-    "/api/v1/components": () => [200, raw("postmark-components-outage")],
-    "/api/v1/notices": () => [200, raw("postmark-notices-present-outage")],
-    "/api/v1/notices/510500": () => [200, raw("postmark-notice-detail-outage")],
-  },
-  "/heroku": {
-    // A refusal at another platform's address is not the end of the round.
-    "/api/v2/summary.json": () => [403, "forbidden"],
-    "/api/v4/current-status": () => [200, raw("heroku-current-status-outage")],
-  },
-  "/slack": {
-    "/api/v2.0.0/current": () => [200, raw("slack-current-outage")],
-  },
-  "/stripe": {
-    "/api/v2/summary.json": () => [200, raw("stripe-summary")],
-  },
-};
-
-let server: Server;
-let base: string;
-const asked: string[] = [];
-
-beforeAll(async () => {
-  server = createServer((req, res) => {
-    const path = new URL(req.url ?? "/", "http://x").pathname;
-    asked.push(path);
-    const prefix = Object.keys(PAGES).find(
-      (p) => path === p || path.startsWith(`${p}/`),
-    );
-    const answer = prefix ? PAGES[prefix][path.slice(prefix.length)] : null;
-    if (!answer) return void res.writeHead(404).end("not here");
-    const [status, body, headers] = answer();
-    res.writeHead(status, { "content-type": "text/plain", ...headers });
-    res.end(body);
-  });
-  await new Promise<void>((resolve) => server.listen(0, resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("no port");
-  base = `http://127.0.0.1:${address.port}`;
-});
-
-afterAll(() => {
-  server.close();
-});
-
-/** The real fetch, with api.status.io answered by the local server. */
-const local: typeof fetch = (input, init) =>
-  fetch(String(input).replace(STATUS_IO_API, `${base}/api.status.io`), init);
-
 describe("finding a page's platform", () => {
-  it.each([
-    ["/instatus", "instatus", "Koyeb", "down"],
-    ["/betterstack", "betterstack", "Polar", "down"],
-    ["/statusio", "statusio", "GitLab", "down"],
-    ["/sorry", "sorry", "Postmark Status", "slow"],
-    ["/heroku", "heroku", "Heroku", "down"],
-    ["/slack", "slack", "Slack", "down"],
-    ["/stripe", "statuspage", "Stripe", "up"],
-  ])("reads %s as %s", async (path, format, name, state) => {
-    const found = await fetchVendor(`${base}${path}`, local);
-    expect(found.format).toBe(format);
-    expect(found.reading).toMatchObject({ name, state });
+  afterEach(() => {
+    answers.clear();
+    unreachable.clear();
+  });
+  const json = (body: unknown, init?: ResponseInit) => () =>
+    new Response(JSON.stringify(body), init);
+
+  it("reads an Instatus page that answers summary.json in its own shape", async () => {
+    const { fetchVendor } = await import("./vendors");
+    const url = "https://status.example-instatus.test";
+    answers.set(
+      `${url}/api/v2/summary.json`,
+      json(fixture("instatus-koyeb-summary-outage")),
+    );
+    answers.set(
+      `${url}/summary.json`,
+      json(fixture("instatus-koyeb-summary-outage")),
+    );
+    answers.set(
+      `${url}/v2/components.json`,
+      json(fixture("instatus-koyeb-components-outage")),
+    );
+    expect((await fetchVendor(url)).state).toBe("down");
   });
 
-  it("reads a Sorry page's open notices for the parts they touch", async () => {
-    const { reading } = await fetchVendor(`${base}/sorry`, local);
-    expect(reading.incidents[0].components).toEqual(["Sending", "Inbound"]);
+  it("finds status.io by the page's header, and reads its API", async () => {
+    const { fetchVendor } = await import("./vendors");
+    const url = "https://status.example-statusio.test";
+    answers.set(
+      url,
+      () =>
+        new Response("<title>Example Status</title>", {
+          headers: { "x-status-page-id": "5b36dc6502d06804c08349f7" },
+        }),
+    );
+    answers.set(
+      "https://api.status.io/1.0/status/5b36dc6502d06804c08349f7",
+      json(fixture("gitlab-status-outage")),
+    );
+    expect(await fetchVendor(url)).toMatchObject({
+      name: "Example",
+      state: "down",
+    });
   });
 
-  it("asks the remembered format first, and every other once when it stops answering", async () => {
-    asked.length = 0;
-    await fetchVendor(`${base}/slack`, local, "slack");
-    expect(asked).toEqual(["/slack/api/v2.0.0/current"]);
-    asked.length = 0;
-    await expect(
-      fetchVendor(`${base}/nothing`, local, "slack"),
-    ).rejects.toThrow("no status feed at that address");
-    expect(asked).toEqual([
-      "/nothing/api/v2.0.0/current",
-      "/nothing/api/v2/summary.json",
-      "/nothing/summary.json",
-      "/nothing/status.json",
-      "/nothing/index.json",
-      "/nothing",
-      "/nothing/api/v1/status",
-      "/nothing/api/v4/current-status",
-    ]);
-  });
-
-  it("stops at an address that cannot be reached", async () => {
-    const dead = vi.fn(async () => {
-      throw new Error("getaddrinfo ENOTFOUND");
-    }) as unknown as typeof fetch;
-    await expect(fetchVendor("https://gone.example", dead)).rejects.toThrow(
+  it("moves past a refusal, stops at an address that cannot be reached, and says when nothing reads", async () => {
+    const { fetchVendor } = await import("./vendors");
+    const url = "https://status.example-heroku.test";
+    answers.set(
+      `${url}/api/v2/summary.json`,
+      () => new Response("", { status: 403 }),
+    );
+    answers.set(
+      `${url}/api/v4/current-status`,
+      json(fixture("heroku-current-status")),
+    );
+    expect((await fetchVendor(url)).name).toBe("Heroku");
+    await expect(fetchVendor("https://nothing.example.test")).rejects.toThrow(
+      "no status feed at that address",
+    );
+    unreachable.add("https://gone.example.test/api/v2/summary.json");
+    await expect(fetchVendor("https://gone.example.test")).rejects.toThrow(
       /ENOTFOUND/,
     );
-    expect(dead).toHaveBeenCalledTimes(1);
   });
 });

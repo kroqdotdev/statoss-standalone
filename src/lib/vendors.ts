@@ -1,4 +1,9 @@
-import type { AppConfig, ComponentState } from "./config";
+import { recordComponentState } from "./component-history";
+import type Database from "better-sqlite3";
+import { and, eq, isNotNull } from "drizzle-orm";
+import type { Db } from "@/db";
+import { monitor, statusPage, vendorStatus } from "@/db/schema";
+import { fetchPublic } from "./public-fetch";
 import {
   isBetterStack,
   isHeroku,
@@ -16,14 +21,24 @@ import {
   statusIoId,
   statusIoName,
 } from "./vendor-formats";
+import { getState, setState } from "./checks";
+import { bumpCheckVersion } from "./data-version";
+import { normalizeVendorUrl, vendorName } from "./vendor-catalog";
+
+export {
+  groupComponents,
+  normalizeVendorUrl,
+  vendorName,
+  VENDORS,
+} from "./vendor-catalog";
+import { liveMonitor } from "./monitor-live";
 
 /**
  * Vendor status. A component can stand for a vendor: it names the vendor's
- * public status page, and optionally one part of it. The scheduler reads
- * each such page every few minutes and the component's state follows it,
- * so the page says "GitHub reports an incident" before anyone has written
- * anything. Readings are kept in memory: after a restart the pages are
- * simply read again.
+ * public status page, and optionally one component on it. The scheduler
+ * reads each such page every few minutes, keeps what the components need in
+ * `vendor_status`, and sets the component's state from it, so the page says
+ * "GitHub reports an incident" before the owner has typed anything.
  *
  * Atlassian Statuspage's /api/v2/summary.json is read, which incident.io
  * pages serve too, a StatOSS page's /status.json, and the platforms in
@@ -37,20 +52,24 @@ export const VENDOR_REFRESH_MS = 5 * 60_000;
 export const VENDOR_STALE_MS = 30 * 60_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
 
-/** unknown: the page itself does not know, which is no reading at all. */
-export type VendorState = "up" | "slow" | "down" | "unknown";
+export type VendorState = "up" | "slow" | "down";
 
 export interface VendorComponent {
   name: string;
   state: VendorState;
+  /** The vendor's own word for it, e.g. "partial_outage". */
+  detail: string;
+  /** The heading the vendor files it under, when its page has groups. */
+  group?: string | null;
 }
 
 export interface VendorIncident {
   name: string;
   /** Where the vendor writes about it, or the vendor's page. */
   url: string;
-  /** Names of the vendor's parts it touches. Empty when the page does not say. */
+  /** Names of the vendor's components it touches. Empty when the page does not say. */
   components: string[];
 }
 
@@ -86,7 +105,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /**
  * A link out of a vendor's JSON, kept only when it is a web address: the
- * value ends up in an href on the page, and the vendor may be anyone.
+ * value ends up in an href on our pages, and the vendor may be anyone.
  */
 function webUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -107,13 +126,20 @@ export function parseStatuspage(body: unknown, pageUrl: string): VendorReading {
   const indicator = text(body.status.indicator);
   if (!(indicator in INDICATOR_STATES))
     throw new Error("not a status page summary");
-  const components = list(body.components)
-    .filter(isObject)
+  const rows = list(body.components).filter(isObject);
+  const groups = new Map(
+    rows.filter((c) => c.group === true).map((c) => [text(c.id), text(c.name)]),
+  );
+  const components = rows
     // A group row carries the worst of its members; the members say more.
     .filter((c) => c.group !== true)
     .map((c) => ({
       name: text(c.name),
       state: COMPONENT_STATES[text(c.status)] ?? "up",
+      detail: text(c.status),
+      group:
+        (text(c.group_id) === "" ? undefined : groups.get(text(c.group_id))) ??
+        null,
     }))
     .filter((c) => c.name !== "");
   const incidents = list(body.incidents)
@@ -138,30 +164,20 @@ export function parseStatuspage(body: unknown, pageUrl: string): VendorReading {
 
 const STATOSS_STATES: Record<string, VendorState> = {
   operational: "up",
-  unknown: "unknown",
+  unknown: "up",
   degraded: "slow",
   partial: "slow",
   major: "down",
 };
 
-/**
- * Reads a StatOSS page's status.json: a hosted page's, which calls itself
- * `page`, or another standalone install's, which calls itself `site`.
- */
+/** Reads a StatOSS page's status.json. */
 export function parseStatoss(body: unknown, pageUrl: string): VendorReading {
-  const head = isObject(body)
-    ? isObject(body.page)
-      ? body.page
-      : isObject(body.site)
-        ? body.site
-        : null
-    : null;
-  if (!isObject(body) || head === null || !Array.isArray(body.monitors))
+  if (!isObject(body) || !isObject(body.page) || !Array.isArray(body.monitors))
     throw new Error("not a status.json");
-  const overall = text(head.status);
+  const overall = text(body.page.status);
   if (!(overall in STATOSS_STATES)) throw new Error("not a status.json");
   return {
-    name: text(head.name) || null,
+    name: text(body.page.name) || null,
     state: STATOSS_STATES[overall],
     components: body.monitors.filter(isObject).map((m) => ({
       name: text(m.name),
@@ -170,28 +186,25 @@ export function parseStatoss(body: unknown, pageUrl: string): VendorReading {
           ? "down"
           : text(m.status) === "slow"
             ? "slow"
-            : text(m.status) === "up"
-              ? "up"
-              : "unknown",
+            : "up",
+      detail: text(m.status),
     })),
     incidents: list(body.incidents)
       .filter(isObject)
       .filter((i) => i.impact !== "none")
       .map((i) => ({
         name: text(i.title),
-        url: webUrl(head.url) ?? pageUrl,
-        // A hosted page lists objects with a name; a standalone one, names.
+        url: webUrl((body.page as Json).url) ?? pageUrl,
         components: list(i.monitors)
-          .map((m) => (isObject(m) ? text(m.name) : text(m)))
-          .filter((n) => n !== ""),
-      }))
-      .filter((i) => i.name !== ""),
+          .filter(isObject)
+          .map((m) => text(m.name)),
+      })),
   };
 }
 
 /**
  * The body as text, given up on at the cap while it is still arriving: an
- * address in a configuration may answer with a stream that never ends.
+ * address anyone can type may answer with a stream that never ends.
  */
 async function cappedText(res: Response): Promise<string> {
   if (Number(res.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
@@ -215,37 +228,44 @@ async function cappedText(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** A vendor's answer other than 404 and success: the format may still be another. */
+/** A vendor's answer other than 404: the format may still be another. */
 class Refused extends Error {}
 
-/** A GET. Null on 404; a Refused on any other answer that is not a success. */
-async function get(
-  url: string,
-  fetchFn: typeof fetch,
+/**
+ * A GET that refuses private addresses on every hop and a body past the
+ * cap. Null on 404; a Refused on any other answer that is not a success.
+ */
+async function guardedGet(
+  start: string,
   accept = "application/json",
 ): Promise<{ headers: Headers; body: string } | null> {
-  const res = await fetchFn(url, {
-    headers: {
-      accept,
-      "user-agent":
-        "statoss-standalone vendor status (+https://github.com/kroqdotdev/statoss-standalone)",
-    },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    void res.body?.cancel().catch(() => {});
-    if (res.status === 404) return null;
-    throw new Refused(`answered ${res.status}`);
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    // Resolved once, refused when private, and connected to that answer.
+    const res = await fetchPublic(url, {
+      redirect: "manual",
+      headers: { accept, "user-agent": "StatOSS vendor status" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    const location = res.headers.get("location");
+    if (res.status >= 300 && res.status < 400 && location) {
+      void res.body?.cancel().catch(() => {});
+      url = new URL(location, url).toString();
+      continue;
+    }
+    if (res.status === 404 || !res.ok) {
+      void res.body?.cancel().catch(() => {});
+      if (res.status === 404) return null;
+      throw new Refused(`answered ${res.status}`);
+    }
+    return { headers: res.headers, body: await cappedText(res) };
   }
-  return { headers: res.headers, body: await cappedText(res) };
+  throw new Refused("too many redirects");
 }
 
-/** A GET for JSON. Null for a 404 or a body that is not JSON. */
-async function getJson(
-  url: string,
-  fetchFn: typeof fetch,
-): Promise<unknown | null> {
-  const got = await get(url, fetchFn);
+/** guardedGet's body as JSON, or null when there is none to read. */
+async function guardedJson(url: string): Promise<unknown | null> {
+  const got = await guardedGet(url);
   if (got === null) return null;
   try {
     return JSON.parse(got.body) as unknown;
@@ -254,7 +274,7 @@ async function getJson(
   }
 }
 
-export type VendorFormat =
+type VendorFormat =
   | "statuspage"
   | "instatus"
   | "statoss"
@@ -271,63 +291,62 @@ export type VendorFormat =
  */
 const READERS: Record<
   VendorFormat,
-  (url: string, fetchFn: typeof fetch) => Promise<VendorReading | null>
+  (url: string) => Promise<VendorReading | null>
 > = {
-  async statuspage(url, fetchFn) {
-    const body = await getJson(`${url}/api/v2/summary.json`, fetchFn);
+  async statuspage(url) {
+    const body = await guardedJson(`${url}/api/v2/summary.json`);
     // Instatus answers at the same address in its own shape.
     if (body === null || isInstatusSummary(body)) return null;
     return parseStatuspage(body, url);
   },
-  async instatus(url, fetchFn) {
-    const summary = await getJson(`${url}/summary.json`, fetchFn);
+  async instatus(url) {
+    const summary = await guardedJson(`${url}/summary.json`);
     if (!isInstatusSummary(summary)) return null;
-    const parts = await getJson(`${url}/v2/components.json`, fetchFn).catch(
+    const parts = await guardedJson(`${url}/v2/components.json`).catch(
       () => null,
     );
     return parseInstatus(summary, parts, url);
   },
-  async statoss(url, fetchFn) {
-    const body = await getJson(`${url}/status.json`, fetchFn);
+  async statoss(url) {
+    const body = await guardedJson(`${url}/status.json`);
     return body === null ? null : parseStatoss(body, url);
   },
-  async betterstack(url, fetchFn) {
-    const body = await getJson(`${url}/index.json`, fetchFn);
+  async betterstack(url) {
+    const body = await guardedJson(`${url}/index.json`);
     return isBetterStack(body) ? parseBetterStack(body, url) : null;
   },
-  async statusio(url, fetchFn) {
-    const page = await get(url, fetchFn, "text/html");
+  async statusio(url) {
+    const page = await guardedGet(url, "text/html");
     const id = statusIoId(page?.headers.get("x-status-page-id") ?? null);
     if (page === null || id === null) return null;
-    const body = await getJson(`${STATUS_IO_API}/${id}`, fetchFn);
+    const body = await guardedJson(`${STATUS_IO_API}/${id}`);
     if (body === null) return null;
     return parseStatusIo(body, url, id, statusIoName(page.body));
   },
-  async sorry(url, fetchFn) {
-    const status = await getJson(`${url}/api/v1/status`, fetchFn);
+  async sorry(url) {
+    const status = await guardedJson(`${url}/api/v1/status`);
     if (!isSorryStatus(status)) return null;
     const [parts, notices] = await Promise.all([
-      getJson(`${url}/api/v1/components`, fetchFn),
-      getJson(
+      guardedJson(`${url}/api/v1/components`),
+      guardedJson(
         `${url}/api/v1/notices?filter%5Btimeline_state_eq%5D=present`,
-        fetchFn,
       ),
     ]);
     // Only a notice read on its own says which components it touches.
     const open = sorryOpenNotices(notices).slice(0, 5);
     const details = await Promise.all(
       open.map((id) =>
-        getJson(`${url}/api/v1/notices/${id}`, fetchFn).catch(() => null),
+        guardedJson(`${url}/api/v1/notices/${id}`).catch(() => null),
       ),
     );
     return parseSorry(status, parts, details, url);
   },
-  async heroku(url, fetchFn) {
-    const body = await getJson(`${url}/api/v4/current-status`, fetchFn);
+  async heroku(url) {
+    const body = await guardedJson(`${url}/api/v4/current-status`);
     return isHeroku(body) ? parseHeroku(body, url) : null;
   },
-  async slack(url, fetchFn) {
-    const body = await getJson(`${url}/api/v2.0.0/current`, fetchFn);
+  async slack(url) {
+    const body = await guardedJson(`${url}/api/v2.0.0/current`);
     return isSlack(body) ? parseSlack(body, url) : null;
   },
 };
@@ -335,54 +354,9 @@ const READERS: Record<
 /** The order an address no format is remembered for is tried in. */
 const ORDER = Object.keys(READERS) as VendorFormat[];
 
-/** The parsers' "this is not my format", as against a failed connection. */
-function isShapeError(err: unknown): boolean {
-  return (
-    err instanceof Error && /^not (a|an|Heroku's|Slack's) /.test(err.message)
-  );
-}
-
-interface Stored {
-  reading: VendorReading | null;
-  /** When the page was last read with success. */
-  fetchedAt: number | null;
-  /** When it was last tried. */
-  triedAt: number;
-  error: string | null;
-  format?: VendorFormat;
-}
-
-const globals = globalThis as { __statusVendors?: Map<string, Stored> };
-
-function store(): Map<string, Stored> {
-  globals.__statusVendors ??= new Map();
-  return globals.__statusVendors;
-}
-
-/**
- * Status pages that are only a shell, by host, and the address their feed
- * is read from: status.stripe.com is Statuspage at www.stripestatus.com.
- */
-const MOVED: Record<string, string> = {
-  "status.stripe.com": "https://www.stripestatus.com",
+const globals = globalThis as {
+  __statossVendorFormats?: Map<string, VendorFormat>;
 };
-
-/**
- * The address as it is kept: no query, no trailing slash, and no feed path
- * after it, since someone who pastes the feed's address means its page.
- */
-export function normalizeVendorUrl(input: string): string {
-  const url = new URL(input);
-  const moved = MOVED[url.hostname.toLowerCase()];
-  if (moved) return moved;
-  const path = url.pathname
-    .replace(
-      /\/(api\/v2\/summary\.json|summary\.json|status\.json|index\.json|api\/v4\/current-status|api\/v2\.0\.0\/current|api\/v1\/status)$/i,
-      "",
-    )
-    .replace(/\/+$/, "");
-  return `${url.origin}${path}`;
-}
 
 /**
  * Reads a vendor's page in whichever format it serves. The format that read
@@ -392,190 +366,211 @@ export function normalizeVendorUrl(input: string): string {
  * cannot be reached at all ends the round; one that answers in a shape or
  * a status a reader does not take moves on to the next.
  */
-export async function fetchVendor(
-  url: string,
-  fetchFn: typeof fetch = fetch,
-  known?: VendorFormat,
-): Promise<{ reading: VendorReading; format: VendorFormat }> {
+export async function fetchVendor(url: string): Promise<VendorReading> {
+  const formats = (globals.__statossVendorFormats ??= new Map<
+    string,
+    VendorFormat
+  >());
+  const known = formats.get(url);
   const order: VendorFormat[] = known
     ? [known, ...ORDER.filter((f) => f !== known)]
     : [...ORDER];
   let failure: unknown = null;
   for (const format of order) {
     try {
-      const reading = await READERS[format](url, fetchFn);
+      const reading = await READERS[format](url);
       if (reading === null) continue;
-      return { reading, format };
+      formats.set(url, format);
+      return reading;
     } catch (err) {
       // A refusal or a body of another shape: perhaps another platform.
-      if (!(err instanceof Refused) && !isShapeError(err)) throw err;
+      if (!(err instanceof Refused) && !isShapeError(err)) {
+        formats.delete(url);
+        throw err;
+      }
       failure ??= err;
     }
   }
+  formats.delete(url);
   if (failure !== null) throw failure;
   throw new Error("no status feed at that address");
 }
 
-/** What a vendor is called: its page's own name, or its address. */
-export function vendorName(url: string, own?: string | null): string {
-  // "Acme Status" is the page; the vendor is Acme.
-  const name = own?.replace(/\s+status(\s+page)?$/i, "").trim();
-  if (name) return name;
+/** The parsers' "this is not my format", as against a failed connection. */
+function isShapeError(err: unknown): boolean {
+  return (
+    err instanceof Error && /^not (a|an|Heroku's|Slack's) /.test(err.message)
+  );
+}
+
+/** What the add-a-vendor form shows once a status page has been read. */
+export interface VendorLookup {
+  url: string;
+  name: string;
+  state: VendorState;
+  components: Array<{ name: string; group: string | null; state: VendorState }>;
+  incidents: Array<{ name: string; url: string }>;
+}
+
+/** The most components the form is handed; the largest vendor has about 730. */
+const LOOKUP_COMPONENTS = 1000;
+
+/** Reads a status page once, for the form: its name, its state, its parts. */
+export async function lookupVendor(
+  input: string,
+  read: (url: string) => Promise<VendorReading> = fetchVendor,
+): Promise<VendorLookup | { error: string }> {
+  const url = normalizeVendorUrl(input);
+  if (url === null)
+    return { error: "Enter a status page address, such as status.acme.com." };
   try {
-    return new URL(url).hostname.replace(/^(www|status)\./, "");
-  } catch {
-    return url;
+    const reading = await read(url);
+    // A page may list a name twice under two groups; the first is followed.
+    const seen = new Set<string>();
+    return {
+      url,
+      name: vendorName(url, reading.name),
+      state: reading.state,
+      components: reading.components
+        // Some pages list a pointer to themselves as a component.
+        .filter((c) => !/^visit \S+ for more information$/i.test(c.name.trim()))
+        .filter((c) => {
+          const key = c.name.trim().toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .slice(0, LOOKUP_COMPONENTS)
+        .map((c) => ({ name: c.name, group: c.group ?? null, state: c.state })),
+      incidents: reading.incidents.map((i) => ({ name: i.name, url: i.url })),
+    };
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    return {
+      error:
+        why === "no status feed at that address"
+          ? "No status feed at that address. Pages on Statuspage, incident.io, Instatus, Better Stack, status.io, Sorry and StatOSS can be followed, and Slack's and Heroku's."
+          : `That page could not be read: ${why}.`,
+    };
   }
 }
 
-/** Every vendor page the configuration's components follow. */
-export function vendorUrls(config: Pick<AppConfig, "sites">): string[] {
-  return [
-    ...new Set(
-      config.sites.flatMap((site) =>
-        site.components.flatMap((c) => (c.vendor ? [c.vendor] : [])),
-      ),
-    ),
-  ];
+const lookups = globalThis as {
+  __statossVendorLookups?: Map<string, { at: number; found: VendorLookup }>;
+};
+/** How long a page read for the form is reused: an edit form opens it again and again. */
+const LOOKUP_TTL_MS = 60_000;
+
+/** lookupVendor, with a page read in the last minute answered from memory. */
+export async function lookupVendorCached(
+  input: string,
+  now = Date.now(),
+): Promise<VendorLookup | { error: string }> {
+  const cache = (lookups.__statossVendorLookups ??= new Map());
+  const url = normalizeVendorUrl(input);
+  const hit = url === null ? undefined : cache.get(url);
+  if (hit && now - hit.at < LOOKUP_TTL_MS) return hit.found;
+  const found = await lookupVendor(input);
+  if (!("error" in found)) {
+    if (cache.size > 200) cache.clear();
+    cache.set(found.url, { at: now, found });
+  }
+  return found;
 }
 
-/**
- * Reads the vendor pages that are due. Returns whether anything was read,
- * so the caller knows to draw the pages again.
- */
-export async function refreshVendors(
-  config: Pick<AppConfig, "sites">,
-  now: number,
-  fetchFn: typeof fetch = fetch,
-): Promise<boolean> {
-  const due = vendorUrls(config).filter((url) => {
-    const stored = store().get(url);
-    return !stored || now - stored.triedAt >= VENDOR_REFRESH_MS;
-  });
-  await Promise.all(
-    due.map(async (url) => {
-      const before = store().get(url);
-      // Marked as tried first, so a slow vendor is not asked twice at once.
-      store().set(url, {
-        reading: before?.reading ?? null,
-        fetchedAt: before?.fetchedAt ?? null,
-        triedAt: now,
-        error: before?.error ?? null,
-        format: before?.format,
-      });
-      try {
-        const { reading, format } = await fetchVendor(
-          url,
-          fetchFn,
-          before?.format,
-        );
-        if (before?.error) console.log(`[vendors] ${url} can be read again`);
-        store().set(url, {
-          reading,
-          fetchedAt: now,
-          triedAt: now,
-          error: null,
-          format,
-        });
-      } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        if (before?.error !== error)
-          console.warn(`[vendors] ${url} could not be read: ${error}`);
-        store().set(url, {
-          reading: before?.reading ?? null,
-          fetchedAt: before?.fetchedAt ?? null,
-          triedAt: now,
-          error,
-        });
-      }
-    }),
-  );
-  return due.length > 0;
+/** Whether a monitor is a component that follows a vendor on this plan. */
+export function followsVendor(m: {
+  type: string;
+  vendorUrl: string | null;
+}): boolean {
+  return m.type === "component" && m.vendorUrl !== null;
 }
 
-const PART_RANK: Record<VendorState, number> = {
-  unknown: 0,
-  up: 0,
-  slow: 1,
-  down: 2,
-};
+/** A vendor's component by name, the way an owner would type it. */
+function findComponent(
+  components: VendorComponent[],
+  wanted: string,
+): VendorComponent | undefined {
+  const key = wanted.trim().toLowerCase();
+  return components.find((c) => c.name.trim().toLowerCase() === key);
+}
 
-const STATES: Record<VendorState, ComponentState | null> = {
-  up: "operational",
-  slow: "degraded",
-  down: "major",
-  unknown: null,
-};
-
-/** What a component on this page shows for its vendor. */
+/** What a component on our side shows for its vendor. */
 export interface VendorView {
-  /** The vendor's page. */
-  url: string;
-  /** Its hostname, for "reported by". */
-  host: string;
-  /** What the vendor is called, for alerts: its page's name, or the host. */
   name: string;
-  /** The part of it this component follows, or null for the whole page. */
-  part: string | null;
-  /** Null until the vendor has been read, when it cannot be, or when the part is not there. */
-  state: ComponentState | null;
+  url: string;
+  /** The vendor's component it follows, or null for the whole page. */
+  component: string | null;
+  /** Null until the vendor has been read, or when the named component is not there. */
+  state: VendorState | null;
   incidents: Array<{ name: string; url: string }>;
-  /** Why there is no state. */
+  /** Why there is no state, for the dashboard. */
   problem: string | null;
 }
 
-/** The view of one vendor component from what was last read. */
+interface StoredRow {
+  url: string;
+  name: string | null;
+  components: string | null;
+  incidents: string | null;
+  fetchedAt: number | null;
+  error: string | null;
+}
+
+interface Stored {
+  state: VendorState;
+  components: VendorComponent[];
+}
+
+/** The view of one vendor component from the stored reading. */
 export function vendorView(
+  row: StoredRow | undefined,
   url: string,
-  part: string | null,
+  component: string | null,
   now: number,
 ): VendorView {
-  const stored = store().get(url);
   const base = {
+    name: vendorName(url, row?.name),
     url,
-    host: new URL(url).host,
-    name: vendorName(url, stored?.reading?.name),
-    part,
-    incidents: [],
+    component,
+    incidents: [] as Array<{ name: string; url: string }>,
   };
-  if (!stored || stored.reading === null || stored.fetchedAt === null)
+  if (!row || row.fetchedAt === null || row.components === null)
     return {
       ...base,
       state: null,
-      problem: stored?.error ? "could not be read" : "not read yet",
+      problem: row?.error
+        ? `Could not be read: ${row.error}.`
+        : "Not read yet.",
     };
-  if (now - stored.fetchedAt > VENDOR_STALE_MS)
-    return { ...base, state: null, problem: "could not be read" };
-  const { reading } = stored;
-  if (part === null)
+  if (now - row.fetchedAt > VENDOR_STALE_MS)
     return {
       ...base,
-      state: STATES[reading.state],
-      incidents: reading.incidents.map(({ name, url: link }) => ({
-        name,
-        url: link,
-      })),
-      problem:
-        reading.state === "unknown" ? "does not know its own state" : null,
+      state: null,
+      problem: `Could not be read: ${row.error ?? "no answer"}.`,
     };
-  const key = part.trim().toLowerCase();
-  const matches = reading.components.filter(
-    (c) => c.name.trim().toLowerCase() === key,
-  );
-  if (matches.length === 0)
-    return { ...base, state: null, problem: `has no part named "${part}"` };
-  // A page may list one name under two headings; the worse of them counts.
-  const known = matches.filter((c) => c.state !== "unknown");
-  if (known.length === 0)
-    return { ...base, state: null, problem: "does not know that part's state" };
-  const found = known.reduce((a, b) =>
-    PART_RANK[b.state] > PART_RANK[a.state] ? b : a,
-  );
+  const stored = JSON.parse(row.components) as Stored;
+  const incidents = JSON.parse(row.incidents ?? "[]") as VendorIncident[];
+  if (component === null)
+    return {
+      ...base,
+      state: stored.state,
+      incidents: incidents.map(({ name, url: link }) => ({ name, url: link })),
+      problem: null,
+    };
+  const found = findComponent(stored.components, component);
+  if (!found)
+    return {
+      ...base,
+      state: null,
+      problem: `No component named "${component}" on that page.`,
+    };
+  const key = found.name.trim().toLowerCase();
   return {
     ...base,
-    state: STATES[found.state],
-    // An incident that names no parts is about the whole vendor.
-    incidents: reading.incidents
+    state: found.state,
+    // An incident that names no components is about the whole vendor.
+    incidents: incidents
       .filter(
         (i) =>
           found.state !== "up" &&
@@ -587,7 +582,253 @@ export function vendorView(
   };
 }
 
-/** For tests. */
-export function clearVendors(): void {
-  store().clear();
+export function storedVendor(db: Db, url: string): StoredRow | undefined {
+  return db.select().from(vendorStatus).where(eq(vendorStatus.url, url)).get();
+}
+
+/** One of our components that follows a vendor. */
+export interface Follower {
+  id: string;
+  component: string | null;
+  /** When the vendor last set its state, or null when it has not, or was let go. */
+  stateAt: number | null;
+}
+
+/** Every component that follows a vendor, by the vendor's address. */
+function vendorComponents(db: Db): Map<string, Follower[]> {
+  const rows = db
+    .select({
+      id: monitor.id,
+      vendorUrl: monitor.vendorUrl,
+      vendorComponent: monitor.vendorComponent,
+      vendorStateAt: monitor.vendorStateAt,
+      userId: statusPage.userId,
+    })
+    .from(monitor)
+    .innerJoin(statusPage, eq(monitor.pageId, statusPage.id))
+    .where(
+      and(
+        eq(monitor.type, "component"),
+        isNotNull(monitor.vendorUrl),
+        liveMonitor,
+      ),
+    )
+    .all();
+  const byUrl = new Map<string, Follower[]>();
+  for (const row of rows) {
+    if (row.vendorUrl === null) continue;
+    const list = byUrl.get(row.vendorUrl) ?? [];
+    list.push({
+      id: row.id,
+      component: row.vendorComponent,
+      stateAt: row.vendorStateAt,
+    });
+    byUrl.set(row.vendorUrl, list);
+  }
+  return byUrl;
+}
+
+/** Moves a component to the vendor's state, keeping `since` when nothing changed. */
+function applyState(
+  db: Db,
+  sqlite: Database.Database,
+  monitorId: string,
+  status: VendorState,
+  now: number,
+): boolean {
+  const prev = getState(sqlite, monitorId);
+  if (prev?.status === status) return false;
+  setState(sqlite, {
+    monitorId,
+    status,
+    consecutiveFails: 0,
+    consecutiveSlow: 0,
+    since: now,
+  });
+  recordComponentState(db, monitorId, status, now);
+  return true;
+}
+
+const inFlight = globalThis as { __statossVendorReads?: Set<string> };
+
+export interface VendorDeps {
+  db: Db;
+  sqlite: Database.Database;
+  fetch: (url: string) => Promise<VendorReading>;
+  /** Told when components moved with their vendor, to alert the owners. */
+  onChanges?: (changes: VendorChange[], now: number) => void;
+}
+
+/** A component that moved because its vendor's page did. */
+export interface VendorChange {
+  monitorId: string;
+  view: VendorView;
+  state: VendorState;
+  /** When the state it left began. */
+  since: number;
+}
+
+/**
+ * Reads one vendor and moves the components that follow it. Only the
+ * vendor's components that some component of ours names are kept: a page
+ * with seven hundred of them would otherwise be rewritten every round.
+ */
+export async function refreshVendor(
+  deps: VendorDeps,
+  url: string,
+  followers: Follower[],
+  now: number,
+): Promise<void> {
+  const { db } = deps;
+  let reading: VendorReading;
+  try {
+    reading = await deps.fetch(url);
+  } catch (err) {
+    const error = (err instanceof Error ? err.message : String(err)).slice(
+      0,
+      200,
+    );
+    db.insert(vendorStatus)
+      .values({ url, triedAt: now, error })
+      .onConflictDoUpdate({
+        target: vendorStatus.url,
+        set: { triedAt: now, error },
+      })
+      .run();
+    // The last reading stands until it is stale; then the components are let go.
+    follow(deps, url, followers, now);
+    return;
+  }
+  const wanted = followers.flatMap((f) =>
+    f.component === null ? [] : [f.component],
+  );
+  const kept = wanted.flatMap((name) => {
+    const found = findComponent(reading.components, name);
+    return found ? [found] : [];
+  });
+  const stored: Stored = {
+    state: reading.state,
+    components: [
+      ...new Map(
+        kept.map((c) => [
+          c.name,
+          { name: c.name, state: c.state, detail: c.detail },
+        ]),
+      ).values(),
+    ],
+  };
+  const values = {
+    name: reading.name,
+    components: JSON.stringify(stored),
+    incidents: JSON.stringify(reading.incidents.slice(0, 20)),
+    fetchedAt: now,
+    triedAt: now,
+    error: null,
+  };
+  db.insert(vendorStatus)
+    .values({ url, ...values })
+    .onConflictDoUpdate({ target: vendorStatus.url, set: values })
+    .run();
+  follow(deps, url, followers, now);
+}
+
+/**
+ * Moves each follower to what the stored reading says about it. A follower
+ * the reading says nothing about any more (the vendor unreadable for too
+ * long, the named component gone from its page) goes back to up, once, and
+ * is the owner's to set by hand until the vendor speaks again: a component
+ * must not sit at "down" on the word of a page nobody can read.
+ */
+function follow(
+  deps: VendorDeps,
+  url: string,
+  followers: Follower[],
+  now: number,
+): void {
+  const { db, sqlite } = deps;
+  const row = storedVendor(db, url);
+  let moved = false;
+  const changes: VendorChange[] = [];
+  for (const follower of followers) {
+    const view = vendorView(row, url, follower.component, now);
+    if (view.state !== null) {
+      const since = getState(sqlite, follower.id)?.since ?? now;
+      const changed = applyState(db, sqlite, follower.id, view.state, now);
+      moved = changed || moved;
+      // A first reading only catches the component up: the owner has just
+      // pointed it at the vendor and is looking at it.
+      if (changed && follower.stateAt !== null)
+        changes.push({
+          monitorId: follower.id,
+          view,
+          state: view.state,
+          since,
+        });
+      if (follower.stateAt === null)
+        db.update(monitor)
+          .set({ vendorStateAt: now })
+          .where(eq(monitor.id, follower.id))
+          .run();
+    } else if (follower.stateAt !== null) {
+      moved = applyState(db, sqlite, follower.id, "up", now) || moved;
+      db.update(monitor)
+        .set({ vendorStateAt: null })
+        .where(eq(monitor.id, follower.id))
+        .run();
+    }
+  }
+  if (moved) bumpCheckVersion();
+  if (changes.length > 0) deps.onChanges?.(changes, now);
+}
+
+/**
+ * One round: every vendor that is due, a few at a time, and the rows no
+ * component points at any more dropped.
+ */
+export async function refreshVendors(
+  deps: VendorDeps,
+  now: number,
+): Promise<number> {
+  const { db } = deps;
+  const byUrl = vendorComponents(db);
+  const known = new Map(
+    db
+      .select({ url: vendorStatus.url, triedAt: vendorStatus.triedAt })
+      .from(vendorStatus)
+      .all()
+      .map((r) => [r.url, r.triedAt]),
+  );
+  for (const url of known.keys())
+    if (!byUrl.has(url))
+      db.delete(vendorStatus).where(eq(vendorStatus.url, url)).run();
+  // A vendor still being read by an earlier round is left to that round:
+  // the rounds are not awaited, and a slow vendor can outlast a minute.
+  const busy = (inFlight.__statossVendorReads ??= new Set<string>());
+  const due = [...byUrl.keys()].filter(
+    (url) =>
+      !busy.has(url) && now - (known.get(url) ?? 0) >= VENDOR_REFRESH_MS - 5000,
+  );
+  const queue = [...due];
+  for (const url of due) busy.add(url);
+  const worker = async () => {
+    for (let url = queue.shift(); url !== undefined; url = queue.shift()) {
+      try {
+        await refreshVendor(deps, url, byUrl.get(url) ?? [], now);
+      } finally {
+        busy.delete(url);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+  return due.length;
+}
+
+/** Reads one vendor right away, after a component was pointed at it. */
+export async function refreshVendorNow(
+  deps: VendorDeps,
+  url: string,
+  now: number,
+): Promise<void> {
+  const followers = vendorComponents(deps.db).get(url) ?? [];
+  if (followers.length > 0) await refreshVendor(deps, url, followers, now);
 }

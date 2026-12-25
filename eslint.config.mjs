@@ -14,10 +14,20 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
-    "node_modules/**",
-    ".e2e/**",
-    "test-results/**",
-    "playwright-report/**",
+    "drizzle/**",
+    "data/**",
+    "reports/**",
+    // The SDK's and the CLI's build output.
+    "sdk/dist/**",
+    "cli/dist/**",
+    // The Python SDK, and the packages its local environment holds.
+    "sdk-python/**",
+    // The Rust SDK, and its build output.
+    "sdk-rust/**",
+    // Minified bundles kept byte for byte as sentry-cli made them.
+    "src/lib/source-map-fixtures/**",
+    // Agent worktrees are whole copies of the repo.
+    ".claude/**",
   ]),
 ]);
 
