@@ -185,12 +185,15 @@ export function CurrentIncidents({
   now,
   tz = "UTC",
   path = null,
+  as: Heading = "h2",
 }: {
   incidents: IncidentView[];
   now: number;
   tz?: string;
   /** Where each incident's own page is, under "<path>/<id>"; null links none. */
   path?: string | null;
+  /** A page shown inside another is not one of its headings: "p". */
+  as?: "h2" | "p";
 }) {
   if (incidents.length === 0) return null;
   // Incidents a check opened and nobody has written on share one card when
@@ -209,13 +212,13 @@ export function CurrentIncidents({
         <ul className="mt-2 space-y-2">
           {folded.map((view) => (
             <li key={view.id} id={incidentAnchor(view.id)}>
-              <h2 className="page-minor flex items-center gap-2.5 text-[15.5px] leading-tight font-medium">
+              <Heading className="page-minor flex items-center gap-2.5 text-[15.5px] leading-tight font-medium">
                 <span
                   aria-hidden="true"
                   className={`block size-2 shrink-0 rounded-full ${TONE.incident}`}
                 />
                 <Title view={view} path={path} />
-              </h2>
+              </Heading>
               <p className="text-muted mt-0.5 pl-[1.125rem] text-[13.5px]">
                 {when(view, now, tz)}
               </p>
@@ -234,7 +237,7 @@ export function CurrentIncidents({
             className="border-rule bg-bg-raised rounded-xl border px-5 py-4"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-              <h2 className="page-heading flex items-center gap-2.5 text-[17px] leading-tight font-medium">
+              <Heading className="page-heading flex items-center gap-2.5 text-[17px] leading-tight font-medium">
                 <span
                   aria-hidden="true"
                   className={`block size-2 shrink-0 rounded-full ${
@@ -244,7 +247,7 @@ export function CurrentIncidents({
                   }`}
                 />
                 <Title view={view} path={path} />
-              </h2>
+              </Heading>
               <span className="text-muted text-[13.5px]">
                 {view.kind === "maintenance"
                   ? maintenancePhase(view, now) === "scheduled"
@@ -274,6 +277,7 @@ export function PastIncidents({
   tz = "UTC",
   path = null,
   history = null,
+  as: Heading = "h2",
 }: {
   incidents: IncidentView[];
   now: number;
@@ -283,15 +287,18 @@ export function PastIncidents({
   path?: string | null;
   /** The page's incident history, for what is older than `days`. */
   history?: string | null;
+  /** A page shown inside another is not one of its headings: "p". */
+  as?: "h2" | "p";
 }) {
+  const Name = Heading === "p" ? "p" : "h3";
   return (
     <section
       aria-label="Past incidents"
       className="border-rule mt-4 border-t py-8"
     >
-      <h2 className="page-heading text-[17px] leading-tight font-medium">
+      <Heading className="page-heading text-[17px] leading-tight font-medium">
         Past incidents
-      </h2>
+      </Heading>
       {incidents.length === 0 ? (
         <p className="text-muted mt-2 text-[14px]">
           No incidents in the last {days} days.
@@ -300,9 +307,9 @@ export function PastIncidents({
         <div className="mt-4 space-y-6">
           {incidents.map((view) => (
             <article key={view.id}>
-              <h3 className="page-minor text-[15px] leading-tight font-medium">
+              <Name className="page-minor text-[15px] leading-tight font-medium">
                 <Title view={view} path={path} />
-              </h3>
+              </Name>
               <p className="text-muted mt-1 text-[13.5px]">
                 {when(view, now, tz)}
                 {scope(view)}

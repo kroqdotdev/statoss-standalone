@@ -64,6 +64,7 @@ export function SubscribeForm({
   feeds = null,
   email = null,
   emailOn = true,
+  as: Heading = "h2",
 }: {
   /** Where the form posts, e.g. "/s/acme/subscribe". */
   action: string;
@@ -87,6 +88,8 @@ export function SubscribeForm({
   email?: string | null;
   /** Whether the server sends mail; without it there is no email box. */
   emailOn?: boolean;
+  /** A page shown inside another is not one of its headings: "p". */
+  as?: "h2" | "p";
 }) {
   const chat = Boolean(slackAction || discordAction || channelAction);
   // No mail and no channel: the feeds are all there is to offer.
@@ -98,9 +101,9 @@ export function SubscribeForm({
       aria-label="Updates"
       className="border-rule mt-4 scroll-mt-6 border-t py-8"
     >
-      <h2 className="page-heading text-[17px] leading-tight font-medium">
+      <Heading className="page-heading text-[17px] leading-tight font-medium">
         Get updates
-      </h2>
+      </Heading>
       {notice && (
         <p className="mt-2 text-[14.5px] leading-relaxed" role="status">
           {notice.text}
