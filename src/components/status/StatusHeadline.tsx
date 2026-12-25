@@ -245,8 +245,8 @@ export function StatusHeadline({
   incidents?: IncidentView[];
   /** The owner's one line about the page, under the detail. */
   description?: string | null;
-  /** The front page embeds a page inside its own h1, so it passes "h2". */
-  as?: "h1" | "h2";
+  /** A page shown inside another is not one of its headings: "p". */
+  as?: "h1" | "h2" | "p";
   /** When the page was drawn, said under the detail; null says nothing. */
   updatedAt?: number | null;
   /** The zone the time is written in before the visitor's browser takes over. */

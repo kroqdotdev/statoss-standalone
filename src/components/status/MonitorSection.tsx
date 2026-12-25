@@ -192,7 +192,7 @@ function VendorRow({
   incident: { href: string; title: string } | null;
   now: number;
   tz: string;
-  as: "h2" | "h3";
+  as: "h2" | "h3" | "p";
 }) {
   // No word from the vendor: the row says so instead of a state.
   const unread = vendor.problem !== null;
@@ -285,7 +285,7 @@ export function MonitorSection({
   /** An open incident that names this monitor, if any; its card is linked. */
   incident?: { href: string; title: string } | null;
   /** Inside a group the monitor heading sits one level down. */
-  as?: "h2" | "h3";
+  as?: "h2" | "h3" | "p";
   /** The zone times are shown in. */
   tz?: string;
   /** Every location drawn on the page, in legend order, so each keeps its line style. */
