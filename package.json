@@ -1,6 +1,6 @@
 {
   "name": "statoss-standalone",
-  "version": "1.0.0-dev",
+  "version": "1.0.0",
   "description": "Self-hosted uptime monitoring, status pages, on-call and error tracking: one container and a SQLite file.",
   "license": "MIT",
   "private": true,

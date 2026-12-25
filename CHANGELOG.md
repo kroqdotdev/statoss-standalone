@@ -2,7 +2,7 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-25
 
 StatOSS is now a whole monitoring server: a dashboard with accounts and teams, status pages, probers, on-call, and errors and logs. Pages and monitors are kept in the database and changed in the dashboard or over the API. A `config.yaml` still works, and a 0.x installation upgrades in place: see [UPGRADING.md](UPGRADING.md).
 
