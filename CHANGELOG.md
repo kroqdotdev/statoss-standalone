@@ -2,6 +2,12 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Security
+
+- Caddy in `docker-compose.yml` is now `ghcr.io/kroqdotdev/statoss-caddy`, built from `caddy/`: the same Caddy release built again with a newer Go and fixed Go modules, with its Alpine packages upgraded. Caddy's own image had a critical zlib flaw and high ones in OpenSSL, BusyBox and Go, and no fixed version yet. To use it, take the new `docker-compose.yml` and run `docker compose --profile proxy up -d`.
+
 ## 1.0.0 - 2026-12-25
 
 StatOSS is now a whole monitoring server: a dashboard with accounts and teams, status pages, probers, on-call, and errors and logs. Pages and monitors are kept in the database and changed in the dashboard or over the API. A `config.yaml` still works, and a 0.x installation upgrades in place: see [UPGRADING.md](UPGRADING.md).

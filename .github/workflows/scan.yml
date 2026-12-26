@@ -1,8 +1,8 @@
 name: Image scan
 
 # The images docker-compose.yml runs, scanned for known vulnerabilities that
-# have a fix: the app, the intake and the prober, built from this commit, and
-# Caddy as published. Grype reads the Debian packages, the node modules and
+# have a fix: the app, the intake, the prober and Caddy, built from this
+# commit. Grype reads the Debian and Alpine packages, the node modules and
 # the Go modules inside them. It is pinned by version and checksum. A finding
 # that does not apply goes in .grype.yaml with the reason. Weekly, by hand,
 # and when an image's recipe changes.
@@ -16,6 +16,7 @@ on:
       - Dockerfile
       - intake/Dockerfile
       - prober/Dockerfile
+      - caddy/Dockerfile
       - docker-compose.yml
       - package.json
       - pnpm-lock.yaml
@@ -28,6 +29,7 @@ on:
       - Dockerfile
       - intake/Dockerfile
       - prober/Dockerfile
+      - caddy/Dockerfile
       - docker-compose.yml
       - package.json
       - pnpm-lock.yaml
@@ -62,14 +64,12 @@ jobs:
           docker build --pull -t statoss-standalone:scan .
           docker build --pull -t statoss-standalone-intake:scan intake
           docker build --pull -t statoss-prober:scan prober
-          caddy=$(grep -oE 'caddy:[0-9][^[:space:]]+' docker-compose.yml | head -n 1)
-          docker pull "$caddy"
-          echo "CADDY=$caddy" >> "$GITHUB_ENV"
+          docker build --pull -t statoss-caddy:scan caddy
 
       - name: Scan
         run: |
           status=0
-          for image in statoss-standalone:scan statoss-standalone-intake:scan statoss-prober:scan "$CADDY"; do
+          for image in statoss-standalone:scan statoss-standalone-intake:scan statoss-prober:scan statoss-caddy:scan; do
             echo "::group::$image"
             "$RUNNER_TEMP/grype" "docker:$image" \
               --config .grype.yaml --only-fixed --fail-on high || status=1
