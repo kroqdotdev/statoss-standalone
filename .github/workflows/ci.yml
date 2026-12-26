@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 15
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:26.8.37.168
+        image: clickhouse/clickhouse-server:26.8.69.10
         env:
           CLICKHOUSE_SKIP_USER_SETUP: 1
         ports: ["8123:8123"]
