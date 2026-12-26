@@ -2,7 +2,7 @@
 
 Error tracking and logs for [StatOSS](https://github.com/kroqdotdev/statoss-standalone) in Python: a
 thin layer over [`sentry-sdk`](https://pypi.org/project/sentry-sdk/) that
-adds your app's own levels, categories and fields. Python 3.9 or later,
+adds your app's own levels, categories and fields. Python 3.10 or later,
 sentry-sdk 2.35 or later.
 
 ## Install

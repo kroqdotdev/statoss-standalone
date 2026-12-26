@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "StatOSS" }]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = ["sentry-sdk>=2.35.0,<3", "typing-extensions>=4.12"]
 keywords = ["statoss", "errors", "error-tracking", "logs", "sentry", "monitoring"]
 classifiers = [
@@ -36,16 +36,16 @@ addopts = "-p no:cacheprovider"
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.10"
 strict = true
 files = ["src"]
 
 [tool.pyright]
-pythonVersion = "3.9"
+pythonVersion = "3.10"
 reportUnnecessaryTypeIgnoreComment = "error"
