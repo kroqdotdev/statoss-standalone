@@ -125,7 +125,8 @@ services:
   # Profile: proxy
 
   caddy:
-    image: caddy:2.11.9-alpine
+    # Caddy's own image with security fixes it has not had yet: caddy/.
+    image: ghcr.io/kroqdotdev/statoss-caddy:2.11.9
     profiles: [proxy]
     restart: unless-stopped
     logging: *logging

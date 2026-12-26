@@ -47,8 +47,10 @@ updates:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
 
-  # ClickHouse and Caddy in docker-compose.yml. ClickHouse stays on its
-  # long-term release until somebody has tried the next one.
+  # ClickHouse and Caddy in docker-compose.yml. Caddy there is ours, built
+  # from caddy/, so it moves once the Caddy image workflow has published a
+  # new version. ClickHouse stays on its long-term release until somebody
+  # has tried the next one.
   - package-ecosystem: docker-compose
     directory: /
     schedule:

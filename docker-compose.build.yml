@@ -10,3 +10,6 @@ services:
   intake:
     image: statoss-standalone-intake:local
     build: intake
+  caddy:
+    image: statoss-caddy:local
+    build: caddy
