@@ -38,7 +38,7 @@ updates:
 
   # A new Node major is a decision of its own, not a weekly bump.
   - package-ecosystem: docker
-    directories: [/, /intake, /prober]
+    directories: [/, /intake, /prober, /caddy]
     schedule:
       interval: weekly
     cooldown:

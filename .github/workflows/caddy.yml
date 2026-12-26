@@ -1,0 +1,118 @@
+name: Caddy image
+
+# Builds caddy/ and pushes it as ghcr.io/kroqdotdev/statoss-caddy, for amd64
+# and arm64, tagged with its Caddy version and `latest`: when the recipe
+# changes on main, weekly so Alpine's fixes get in, and by hand. Caddy is
+# not tied to a StatOSS release, so it has a workflow of its own.
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - caddy/**
+      - .github/workflows/caddy.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caddy-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Caddy version
+        id: caddy
+        run: |
+          version=$(grep -oE '^FROM caddy:[0-9.]+-alpine$' caddy/Dockerfile | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          [ -n "$version" ] || { echo "::error::no caddy:<version>-alpine FROM line in caddy/Dockerfile"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Docker Hub is used only when both secrets are set. Without them the
+      # image goes to GHCR alone.
+      - name: Check for Docker Hub secrets
+        id: dockerhub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Image names, tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: |
+            ghcr.io/kroqdotdev/statoss-caddy
+            name=docker.io/${{ secrets.DOCKERHUB_USERNAME || 'unset' }}/statoss-caddy,enable=${{ steps.dockerhub.outputs.enabled == 'true' }}
+          flavor: |
+            latest=true
+          tags: |
+            type=raw,value=${{ steps.caddy.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=statoss-caddy
+            org.opencontainers.image.description=Caddy for StatOSS, with security fixes that have not reached Caddy's own image yet.
+            org.opencontainers.image.source=https://github.com/kroqdotdev/statoss-standalone
+            org.opencontainers.image.licenses=Apache-2.0
+          annotations: |
+            org.opencontainers.image.title=statoss-caddy
+            org.opencontainers.image.description=Caddy for StatOSS, with security fixes that have not reached Caddy's own image yet.
+            org.opencontainers.image.source=https://github.com/kroqdotdev/statoss-standalone
+            org.opencontainers.image.licenses=Apache-2.0
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: caddy
+          platforms: linux/amd64,linux/arm64
+          pull: true
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha,scope=statoss-caddy
+          cache-to: type=gha,mode=max,scope=statoss-caddy
+          # A new PACKAGES_CHECKED every run, so the apk upgrade is never
+          # taken from the cache.
+          build-args: |
+            PACKAGES_CHECKED=${{ github.run_id }}-${{ github.run_attempt }}
