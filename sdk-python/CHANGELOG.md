@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Needs Python 3.10 or later. Python 3.9 reached its end of life in
+  October 2025, and the fixes for urllib3 and pytest need 3.10.
+
 ## 0.3.0 (14 Nov 2026)
 
 - Two more colours a level can take: `ink`, which the server now gives
